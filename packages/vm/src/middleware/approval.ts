@@ -21,7 +21,9 @@ export interface ApprovalMiddlewareConfig {
 
 /**
  * Asks for one approval covering all the sensitive actions of a statement. The
- * answer holds for that statement of that program run only.
+ * answer is reused only within the same program run, under the same top-level
+ * statement, for the same actions with the same values and levels: identical
+ * statements in the body of one `@if` share it.
  */
 export function createApprovalMiddleware(
   config: ApprovalMiddlewareConfig,
@@ -35,22 +37,21 @@ export function createApprovalMiddleware(
       return next()
     }
 
-    const actions: PlannedAction[] = []
-    const levels: AssuranceLevel[] = [level]
+    const sensitive: SensitiveAction[] = []
     for (const planned of ctx.batch ?? [ctx.action]) {
       const plannedLevel = config.requireApproval(planned)
       if (plannedLevel === false) continue
-      actions.push(planned)
-      levels.push(plannedLevel)
+      sensitive.push(toSensitive(planned, plannedLevel))
     }
     // An upstream middleware may have replaced or produced the current action.
-    const own = fingerprint(ctx.action)
-    if (!actions.some(action => fingerprint(action) === own)) {
-      actions.push(ctx.action)
+    const own = toSensitive(ctx.action, level)
+    if (!sensitive.some(s => s.fingerprint === own.fingerprint)) {
+      sensitive.push(own)
     }
 
     const { programId, cursor } = ctx.session
-    const key = `${programId}::${cursor}::${actions.map(fingerprint).join('|')}`
+    const fingerprints = sensitive.map(s => s.fingerprint).join('|')
+    const key = `${programId}::${cursor}::${fingerprints}`
     const prior = decisions.get(key)
 
     if (prior !== undefined) {
@@ -60,13 +61,14 @@ export function createApprovalMiddleware(
       throw new BlockSignal('Action denied by user')
     }
 
+    const actions = sensitive.map(s => s.action)
     throw new PauseSignal(
       {
         id: generateId(),
         type: 'confirmation',
         message: formatMessage(actions),
         approval: {
-          level: strongestLevel(levels),
+          level: strongestLevel(sensitive.map(s => s.level)),
           subject: { kind: 'actions', actions: actions.map(toSubjectAction) },
         },
       },
@@ -76,6 +78,29 @@ export function createApprovalMiddleware(
 
   Object.defineProperty(mw, 'name', { value: 'approval' })
   return mw
+}
+
+interface SensitiveAction {
+  action: PlannedAction
+  level: AssuranceLevel
+  fingerprint: string
+}
+
+/** The fingerprint covers all that is approved: the value and the level too. */
+function toSensitive(
+  action: PlannedAction,
+  level: AssuranceLevel,
+): SensitiveAction {
+  // The arguments of an invoked action are already in `fingerprint`.
+  const value =
+    action.kind === 'set_property' || action.kind === 'increment_property'
+      ? `::${JSON.stringify(action.value)}`
+      : ''
+  return {
+    action,
+    level,
+    fingerprint: `${fingerprint(action)}${value}::${level}`,
+  }
 }
 
 /** Keeps the latest {@link MAX_DECISIONS} keys, dropping the oldest first. */

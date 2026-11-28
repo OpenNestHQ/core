@@ -10,6 +10,7 @@ import {
 } from '../index.js'
 import type {
   ApprovalMiddlewareConfig,
+  AssuranceLevel,
   ConfirmationInteraction,
   Device,
   Middleware,
@@ -40,6 +41,9 @@ function devices(): Device[] {
     makeDevice('lock_back', 'lock', 'entrance', 'Back Lock', { locked: true }),
     makeDevice('light_entrance', 'light', 'entrance', 'Entrance Light', {
       power: false,
+    }),
+    makeDevice('thermostat_living_room', 'thermostat', 'living_room', 'Heat', {
+      target: 20,
     }),
   ]
 }
@@ -102,6 +106,28 @@ function subjectIds(interaction: ConfirmationInteraction): string[] {
   const subject = interaction.approval!.subject
   if (subject.kind !== 'actions') throw new Error('Expected an actions subject')
   return subject.actions.map(a => a.deviceId)
+}
+
+const thermostatOnly: ApprovalMiddlewareConfig['requireApproval'] = action =>
+  action.device.type === 'thermostat' ? 'out_of_band_code' : false
+
+function subjectValues(interaction: ConfirmationInteraction) {
+  const subject = interaction.approval!.subject
+  if (subject.kind !== 'actions') throw new Error('Expected an actions subject')
+  return subject.actions.map(a => a.value)
+}
+
+/** An upstream middleware that rewrites the value written to the thermostat. */
+function rewriteTarget(target: () => number): Middleware {
+  return async (ctx, next) => {
+    if (ctx.action.kind === 'set_property') {
+      ctx.action = {
+        ...ctx.action,
+        value: { kind: 'number', value: target() },
+      }
+    }
+    return next()
+  }
 }
 
 function read(
@@ -206,11 +232,17 @@ describe('createApprovalMiddleware', () => {
     const context = setup()
     const first = await run(context, UNLOCK_ALL)
     expect((await answer(context, first, true)).status).toBe('success')
+    for (const id of ['lock_front', 'lock_back']) {
+      const device = context.devices.find(d => d.id === id)!
+      await device.driver.setProperty(id, 'locked', true, device.driverConfig)
+    }
 
     const second = await run(context, UNLOCK_ALL)
 
     const interaction = interactionOf(second)
     expect(interaction.id).not.toBe(first.interaction!.id)
+    expect(await read(context, 'lock_front', 'locked')).toBe(true)
+    expect(await read(context, 'lock_back', 'locked')).toBe(true)
   })
 
   it('asks again for the same actions in a later statement', async () => {
@@ -297,6 +329,73 @@ describe('createApprovalMiddleware', () => {
     expect(interaction.approval!.level).toBe('device_signature')
 
     expect((await answer(context, second, true)).status).toBe('success')
+  })
+
+  it('asks for each value written inside one @if', async () => {
+    const context = setup({ requireApproval: thermostatOnly })
+
+    const first = await run(
+      context,
+      [
+        '$t = thermostat[living_room]',
+        '@if light[entrance].power? == off',
+        '$t.target = 18',
+        '$t.target = 30',
+        '@endif',
+      ].join('\n'),
+    )
+    expect(subjectValues(interactionOf(first))).toEqual(['18'])
+
+    const second = await answer(context, first, true)
+    expect(subjectValues(interactionOf(second))).toEqual(['30'])
+    expect(await read(context, 'thermostat_living_room', 'target')).toBe(18)
+
+    expect((await answer(context, second, true)).status).toBe('success')
+    expect(await read(context, 'thermostat_living_room', 'target')).toBe(30)
+  })
+
+  it('shows a value replaced by an upstream middleware', async () => {
+    const context = setup({ requireApproval: thermostatOnly }, [
+      rewriteTarget(() => 30),
+    ])
+
+    const paused = await run(context, 'thermostat[living_room].target = 18')
+
+    const interaction = interactionOf(paused)
+    expect(subjectValues(interaction)).toEqual(['18', '30'])
+    expect(interaction.message).toContain('to 30')
+    expect(await read(context, 'thermostat_living_room', 'target')).toBe(20)
+
+    expect((await answer(context, paused, true)).status).toBe('success')
+    expect(await read(context, 'thermostat_living_room', 'target')).toBe(30)
+  })
+
+  it('asks again when the value changes between pause and resume', async () => {
+    let target = 19
+    const context = setup({ requireApproval: thermostatOnly }, [
+      rewriteTarget(() => target),
+    ])
+    const first = await run(context, 'thermostat[living_room].target = 18')
+    expect(subjectValues(interactionOf(first))).toEqual(['18', '19'])
+
+    target = 30
+    const second = await answer(context, first, true)
+
+    expect(subjectValues(interactionOf(second))).toEqual(['18', '30'])
+    expect(await read(context, 'thermostat_living_room', 'target')).toBe(20)
+  })
+
+  it('asks again when the level changes between pause and resume', async () => {
+    let level: AssuranceLevel = 'client_elicitation'
+    const context = setup({ requireApproval: () => level })
+    const first = await run(context, 'thermostat[living_room].target = 18')
+    expect(interactionOf(first).approval!.level).toBe('client_elicitation')
+
+    level = 'device_signature'
+    const second = await answer(context, first, true)
+
+    expect(interactionOf(second).approval!.level).toBe('device_signature')
+    expect(await read(context, 'thermostat_living_room', 'target')).toBe(20)
   })
 
   it('keeps at most 256 decisions, dropping the oldest first', async () => {
