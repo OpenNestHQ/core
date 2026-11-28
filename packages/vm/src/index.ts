@@ -63,6 +63,20 @@ export type {
   ActionParameterResponse,
 } from './interactions/types.js'
 
+export {
+  ASSURANCE_LEVELS,
+  isAssuranceLevel,
+  compareAssurance,
+  strongestLevel,
+  toSubjectAction,
+} from './interactions/approval.js'
+export type {
+  AssuranceLevel,
+  ApprovalSubjectAction,
+  ApprovalSubject,
+  ApprovalRequirement,
+} from './interactions/approval.js'
+
 export { InteractionError } from './interactions/errors.js'
 export { createAsk, isAskContext } from './interactions/ask.js'
 export type {

@@ -475,6 +475,34 @@ describe('VM with middleware', () => {
     expect(exec.resolvedDevices[0]!.id).toBe('tv_living_room')
   })
 
+  it('exposes the whole statement batch to middleware', async () => {
+    const batches: (string[] | undefined)[] = []
+    const recorder: Middleware = async (ctx, next) => {
+      batches.push(ctx.batch?.map(a => a.device.id))
+      return next()
+    }
+    const lights = [
+      makeDevice('light_ceiling', 'light', 'living_room', 'Ceiling Light'),
+      makeDevice('light_floor', 'light', 'living_room', 'Floor Light'),
+    ]
+
+    const result = await executeCommand(
+      {
+        kind: 'run_program',
+        program: parse(
+          '$lights = @all(light[living_room])\n$lights.power = on',
+        ),
+      },
+      { devices: lights, middleware: [recorder] },
+    )
+
+    expect(result.status).toBe('success')
+    expect(batches).toEqual([
+      ['light_ceiling', 'light_floor'],
+      ['light_ceiling', 'light_floor'],
+    ])
+  })
+
   it('block one device in a batch → whole statement fails', async () => {
     const blockTvBedroom: Middleware = async (ctx, next) => {
       if (ctx.action.device.id === 'tv_bedroom') {
