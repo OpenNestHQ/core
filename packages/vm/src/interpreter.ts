@@ -823,7 +823,7 @@ function approveActions(
     const pipelineEnv = {
       session: env.session,
       devices: env.devices,
-      batch: actions,
+      batch: [...actions],
     }
     const approved: PlannedAction[] = []
 

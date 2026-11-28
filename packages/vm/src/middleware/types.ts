@@ -76,7 +76,10 @@ export interface MiddlewareContext {
   action: PlannedAction
   session: Session
   devices: Device[]
-  /** All the planned actions of the current statement, in order. */
+  /**
+   * All the planned actions of the current statement, in order, as planned
+   * before the middleware chain: replaced or expanded actions are not in it.
+   */
   batch?: readonly PlannedAction[]
 }
 

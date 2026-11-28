@@ -503,6 +503,24 @@ describe('VM with middleware', () => {
     ])
   })
 
+  it('executes every planned action when a middleware empties the batch', async () => {
+    const emptier: Middleware = async (ctx, next) => {
+      ;(ctx.batch as unknown[]).length = 0
+      return next()
+    }
+
+    const result = await executeCommand(
+      {
+        kind: 'run_program',
+        program: parse('$tvs = @all(tv[*])\n$tvs.power = on'),
+      },
+      await ctx(undefined, [emptier]),
+    )
+
+    expect(result.status).toBe('success')
+    expect(result.executed[1]!.changes).toHaveLength(2)
+  })
+
   it('block one device in a batch → whole statement fails', async () => {
     const blockTvBedroom: Middleware = async (ctx, next) => {
       if (ctx.action.device.id === 'tv_bedroom') {

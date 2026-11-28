@@ -8,7 +8,7 @@ function generateId(): string {
   return `confirm_${++nextId}`
 }
 
-function defaultMessage(action: PlannedAction): string {
+export function defaultMessage(action: PlannedAction): string {
   const device = action.device
   const label = `${device.name} (${device.type} in ${device.room})`
 
@@ -80,7 +80,7 @@ export function createConfirmationMiddleware(
   return mw
 }
 
-function fingerprint(action: PlannedAction): string {
+export function fingerprint(action: PlannedAction): string {
   const base = `${action.device.id}::${action.kind}::${propertyOrMethod(action)}`
   if (action.kind === 'invoke_action' && action.args) {
     return `${base}::${JSON.stringify(action.args)}`

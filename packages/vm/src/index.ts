@@ -108,6 +108,8 @@ export { noopMiddleware } from './middleware/noop.js'
 export { block, skip, pause } from './middleware/outcomes.js'
 export { createConfirmationMiddleware } from './middleware/confirmation.js'
 export type { ConfirmationMiddlewareConfig } from './middleware/confirmation.js'
+export { createApprovalMiddleware } from './middleware/approval.js'
+export type { ApprovalMiddlewareConfig } from './middleware/approval.js'
 export {
   BlockSignal,
   SkipSignal,
