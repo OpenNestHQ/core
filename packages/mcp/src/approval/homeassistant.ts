@@ -1,7 +1,9 @@
+import type { HAIncomingMessage, HAWebSocketClient } from '@opennest/devices'
 import type { ApprovalSubjectAction } from '@opennest/vm'
 import type { ApprovalRequest, HumanApprovalChannel } from './channel.js'
 import { CodeBook } from './codes.js'
 import type { HomeAssistantApprovalConfig } from './policy.js'
+import { PushBook } from './push.js'
 import { renderSubject } from './render.js'
 
 /** Longest a code may stay valid, whatever the inventory asks for. */
@@ -13,14 +15,84 @@ const DEFAULT_SEND_TIMEOUT_MS = 10_000
 const NAME = 'Home Assistant'
 const TITLE = 'OpenNest approval'
 
+/** The event the companion app fires when a notification button is tapped. */
+const ACTION_EVENT = 'mobile_app_notification_action'
+
+/** The notification buttons the user taps. */
+export interface HAActionSource {
+  /** Returns a function that removes the listener. */
+  onAction(listener: (action: string) => void): () => void
+}
+
 /**
- * Approval through Home Assistant notifications: a one-time code is sent to the
- * owners of the devices, outside the agent's reach, and the user relays it.
+ * Listens for tapped buttons on a websocket client. Create it before starting
+ * the client: it subscribes each time the client becomes ready, because
+ * subscriptions are dropped on reconnection.
+ */
+export function createHAActionSource(
+  client: HAWebSocketClient,
+): HAActionSource {
+  const listeners = new Set<(action: string) => void>()
+
+  const forward = (message: HAIncomingMessage): void => {
+    const action = actionOf(message.event)
+    if (action === undefined) return
+    for (const listener of listeners) {
+      // Called from the socket callback: nothing may be thrown back into it.
+      try {
+        listener(action)
+      } catch {
+        // The error is dropped: it could quote the action id.
+        console.warn('HA notification action listener failed')
+      }
+    }
+  }
+
+  const subscribe = (): void => {
+    client
+      .subscribe(
+        { type: 'subscribe_events', event_type: ACTION_EVENT },
+        forward,
+      )
+      .catch((error: Error) => {
+        // Taps go unheard, so approvals expire, until the next reconnection.
+        console.warn(`HA subscribe_events failed: ${error.message}`)
+      })
+  }
+
+  client.onReady(subscribe)
+  if (client.isReady()) subscribe()
+
+  return {
+    onAction(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+}
+
+/** `data.action` of an event, or `undefined` for any other shape. */
+function actionOf(event: unknown): string | undefined {
+  if (typeof event !== 'object' || event === null) return undefined
+  const { data } = event as { data?: unknown }
+  if (typeof data !== 'object' || data === null) return undefined
+  const { action } = data as { action?: unknown }
+  return typeof action === 'string' ? action : undefined
+}
+
+/**
+ * Approval through Home Assistant notifications sent to the owners of the
+ * devices, outside the agent's reach. In `code` mode they carry a one-time code
+ * the user relays; in `actionable` mode, which needs `actions`, they carry
+ * Approve and Deny buttons.
  */
 export function createHomeAssistantChannel(options: {
   url: string
   token: string
   config: HomeAssistantApprovalConfig
+  actions?: HAActionSource
   now?: () => number
   sendTimeoutMs?: number
 }): HumanApprovalChannel {
@@ -29,10 +101,23 @@ export function createHomeAssistantChannel(options: {
   const now = options.now ?? Date.now
   const sendTimeoutMs = options.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS
   const codes = new CodeBook({ now })
+  const pushes = new PushBook({ now })
   const ttlSeconds = Math.min(config.codeTtlSeconds, MAX_CODE_TTL_SECONDS)
+  const method = config.mode === 'actionable' ? 'push' : 'code'
+  if (method === 'push') {
+    if (options.actions === undefined) {
+      throw new Error(
+        'The actionable mode of the Home Assistant channel needs an action source',
+      )
+    }
+    options.actions.onAction(action => pushes.tap(action))
+  }
 
-  /** Rejects with an error that carries neither the message nor the token. */
-  const notify = async (service: string, message: string): Promise<void> => {
+  /** Rejects with an error that carries neither the content nor the token. */
+  const notify = async (
+    service: string,
+    content: Notification,
+  ): Promise<void> => {
     const name = service.slice('notify.'.length)
     let response: Response
     try {
@@ -42,7 +127,7 @@ export function createHomeAssistantChannel(options: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ title: TITLE, message }),
+        body: JSON.stringify({ title: TITLE, ...content }),
         redirect: 'error',
         signal: AbortSignal.timeout(sendTimeoutMs),
       })
@@ -59,6 +144,37 @@ export function createHomeAssistantChannel(options: {
     }
   }
 
+  /** The notification of a new request, and what it needs to be answered. */
+  const open = (
+    requestId: string,
+    subject: string,
+    expiresAt: number,
+  ): Notification => {
+    if (method === 'push') {
+      const { approve, deny } = pushes.open(requestId, expiresAt)
+      return {
+        message: subject,
+        data: {
+          tag: requestId,
+          actions: [
+            { action: approve, title: 'Approve' },
+            { action: deny, title: 'Deny' },
+          ],
+        },
+      }
+    }
+    const code = codes.issue(requestId, ttlSeconds * 1000)
+    const minutes = Math.ceil(ttlSeconds / 60)
+    return {
+      message: `${subject}\nCode: ${code} (expires in ${minutes} min)`,
+    }
+  }
+
+  const forget = (requestId: string): void => {
+    codes.release(requestId)
+    pushes.release(requestId)
+  }
+
   return {
     name: NAME,
     level: 'out_of_band_code',
@@ -73,27 +189,39 @@ export function createHomeAssistantChannel(options: {
       }
       const subject = renderSubject(requirement.subject)
       const expiresAt = now() + ttlSeconds * 1000
-      const code = codes.issue(requestId, ttlSeconds * 1000)
-      const minutes = Math.ceil(ttlSeconds / 60)
-      const message = `${subject}\nCode: ${code} (expires in ${minutes} min)`
+      // Opened before sending: a tap may arrive before the sends have settled.
+      const content = open(requestId, subject, expiresAt)
       const sends = await Promise.allSettled(
-        targets.map(target => notify(target, message)),
+        targets.map(target => notify(target, content)),
       )
-      // One delivery is enough: the code is of use to whoever received it.
+      // One delivery is enough: it is of use to whoever received it.
       const failures = sends.filter(send => send.status === 'rejected')
       if (failures.length === sends.length) {
-        codes.release(requestId)
+        forget(requestId)
         throw failures[0]?.reason
       }
-      return { requestId, channel: NAME, method: 'code', expiresAt }
+      return { requestId, channel: NAME, method, expiresAt }
     },
 
-    async check(ticket, { code }) {
+    async check(ticket, { code, waitMs }) {
+      // Only a tapped button answers a push request: a code is ignored.
+      if (method === 'push') {
+        return { status: await pushes.check(ticket.requestId, waitMs) }
+      }
       if (code === undefined) return { status: 'invalid' }
       return { status: codes.verify(ticket.requestId, code) }
     },
 
-    release: ticket => codes.release(ticket.requestId),
+    release: ticket => forget(ticket.requestId),
+  }
+}
+
+/** What a notify service receives besides the title. */
+interface Notification {
+  message: string
+  data?: {
+    tag: string
+    actions: Array<{ action: string; title: string }>
   }
 }
 

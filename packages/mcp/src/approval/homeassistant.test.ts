@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { HAWebSocketClient } from '@opennest/devices'
+import type { HAIncomingMessage } from '@opennest/devices'
 import type { ApprovalSubjectAction } from '@opennest/vm'
-import { createHomeAssistantChannel } from './homeassistant.js'
+import {
+  createHAActionSource,
+  createHomeAssistantChannel,
+} from './homeassistant.js'
+import type { HAActionSource } from './homeassistant.js'
 import type { ApprovalRequest, ApprovalTicket } from './channel.js'
 import type { HomeAssistantApprovalConfig } from './policy.js'
 
@@ -75,6 +81,7 @@ function makeChannel(
     url?: string
     now?: () => number
     sendTimeoutMs?: number
+    actions?: HAActionSource
   } = {},
 ) {
   return createHomeAssistantChannel({
@@ -537,5 +544,607 @@ describe('createHomeAssistantChannel', () => {
 
     expect(ticket.expiresAt).toBe(NOW + 3_600_000)
     expect(posts[0]?.body.message).toContain('(expires in 60 min)')
+  })
+})
+
+/** An action source the test taps by hand. */
+function fakeActions() {
+  const listeners = new Set<(action: string) => void>()
+  return {
+    listeners,
+    onAction(listener: (action: string) => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    tap(action: string) {
+      for (const listener of [...listeners]) listener(action)
+    },
+  }
+}
+
+function makePushChannel(
+  options: { now?: () => number; sendTimeoutMs?: number } = {},
+) {
+  const actions = fakeActions()
+  const channel = makeChannel({ mode: 'actionable' }, { ...options, actions })
+  return { actions, channel }
+}
+
+const REQUEST = actionsRequest([unlock(['alice'])])
+const APPROVE = 'OPENNEST_APPROVE_req-1'
+const DENY = 'OPENNEST_DENY_req-1'
+
+const PUSH_TICKET: ApprovalTicket = { ...TICKET, method: 'push' }
+
+describe('createHomeAssistantChannel in actionable mode', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('needs an action source', () => {
+    expect(() => makeChannel({ mode: 'actionable' })).toThrow(/action source/)
+  })
+
+  it('does not listen for actions in code mode', () => {
+    const actions = fakeActions()
+
+    makeChannel({}, { actions })
+
+    expect(actions.listeners.size).toBe(0)
+  })
+
+  it('is an out-of-band channel', () => {
+    expect(makePushChannel().channel.level).toBe('out_of_band_code')
+  })
+
+  it('posts actionable buttons', async () => {
+    const posts = stubFetch()
+    const { channel } = makePushChannel()
+
+    const ticket = await channel.request(REQUEST)
+
+    expect(ticket).toEqual(PUSH_TICKET)
+    expect(posts).toHaveLength(1)
+    expect(posts[0]?.body).toEqual({
+      title: 'OpenNest approval',
+      message: 'Run unlock() on Front door (lock in entrance)',
+      data: {
+        tag: 'req-1',
+        actions: [
+          { action: APPROVE, title: 'Approve' },
+          { action: DENY, title: 'Deny' },
+        ],
+      },
+    })
+    expect(posts[0]?.body.message).not.toMatch(/\d{6}|Code/)
+  })
+
+  it('approves on the approve action', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+
+    const check = channel.check(ticket, { waitMs: 60_000 })
+    actions.tap(APPROVE)
+
+    await expect(check).resolves.toEqual({ status: 'approved' })
+  })
+
+  it('denies on the deny action', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+
+    const check = channel.check(ticket, { waitMs: 60_000 })
+    actions.tap(DENY)
+
+    await expect(check).resolves.toEqual({ status: 'denied' })
+  })
+
+  it('keeps a decision that arrives before check', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+
+    actions.tap(APPROVE)
+
+    await expect(channel.check(ticket, {})).resolves.toEqual({
+      status: 'approved',
+    })
+  })
+
+  it('keeps a tap that arrives while the notification is still sending', async () => {
+    const { actions, channel } = makePushChannel()
+    stubFetch(() => {
+      actions.tap(APPROVE)
+      return new Response('[]')
+    })
+
+    const ticket = await channel.request(REQUEST)
+
+    await expect(channel.check(ticket, {})).resolves.toEqual({
+      status: 'approved',
+    })
+  })
+
+  it('reports a decision once', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+    actions.tap(APPROVE)
+    await channel.check(ticket, {})
+
+    expect(await channel.check(ticket, {})).toEqual({ status: 'invalid' })
+  })
+
+  it('keeps the first decision', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+
+    actions.tap(DENY)
+    actions.tap(APPROVE)
+
+    expect(await channel.check(ticket, {})).toEqual({ status: 'denied' })
+  })
+
+  it('returns pending without a tap', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+
+    expect(await channel.check(ticket, { waitMs: 10 })).toEqual({
+      status: 'pending',
+    })
+    // The request stays open for a later tap.
+    actions.tap(APPROVE)
+    expect(await channel.check(ticket, { waitMs: 10 })).toEqual({
+      status: 'approved',
+    })
+  })
+
+  it('does not wait without waitMs', async () => {
+    stubFetch()
+    const { channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+    vi.useFakeTimers()
+
+    expect(await channel.check(ticket, {})).toEqual({ status: 'pending' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('never approves from a code', async () => {
+    stubFetch()
+    const { channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+
+    expect(await channel.check(ticket, { code: '123456' })).toEqual({
+      status: 'pending',
+    })
+  })
+
+  it('waits exactly waitMs', async () => {
+    stubFetch()
+    const { channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+    vi.useFakeTimers()
+    const settled = vi.fn()
+
+    void channel.check(ticket, { waitMs: 5000 }).then(settled)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(settled).toHaveBeenCalledExactlyOnceWith({ status: 'pending' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('clears its timer when a tap ends the wait', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+    vi.useFakeTimers()
+
+    const check = channel.check(ticket, { waitMs: 60_000 })
+    expect(vi.getTimerCount()).toBe(1)
+    actions.tap(APPROVE)
+
+    await expect(check).resolves.toEqual({ status: 'approved' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('subscribes to actions once for all requests', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+
+    const first = await channel.request(REQUEST)
+    const second = await channel.request(
+      actionsRequest([unlock(['alice'])], 'req-2'),
+    )
+    await channel.check(first, { waitMs: 1 })
+    await channel.check(second, { waitMs: 1 })
+
+    expect(actions.listeners.size).toBe(1)
+  })
+
+  it('gives a decision to its own request only', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const first = await channel.request(REQUEST)
+    const second = await channel.request(
+      actionsRequest([unlock(['alice'])], 'req-2'),
+    )
+
+    actions.tap('OPENNEST_APPROVE_req-2')
+
+    expect(await channel.check(first, {})).toEqual({ status: 'pending' })
+    expect(await channel.check(second, {})).toEqual({ status: 'approved' })
+  })
+
+  it.each([
+    '',
+    'req-1',
+    'APPROVE_req-1',
+    'OPENNEST_APPROVE_',
+    'OPENNEST_APPROVE_req-9',
+    'OPENNEST_APPROVE_req-10',
+    'opennest_approve_req-1',
+    'OPENNEST_APPROVE_req-1 ',
+    'OPENNEST_APPROVE_constructor',
+    'OPENNEST_APPROVE___proto__',
+  ])('ignores the action %j', async action => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+
+    actions.tap(action)
+
+    expect(await channel.check(ticket, {})).toEqual({ status: 'pending' })
+  })
+
+  it('ignores actions for released tickets', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+
+    channel.release(ticket)
+    actions.tap(APPROVE)
+
+    expect(await channel.check(ticket, { waitMs: 10 })).toEqual({
+      status: 'invalid',
+    })
+  })
+
+  it('forgets a decision on release', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+    actions.tap(APPROVE)
+
+    channel.release(ticket)
+
+    expect(await channel.check(ticket, {})).toEqual({ status: 'invalid' })
+  })
+
+  it('ends a wait when the ticket is released', async () => {
+    stubFetch()
+    const { channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+    vi.useFakeTimers()
+
+    const check = channel.check(ticket, { waitMs: 60_000 })
+    channel.release(ticket)
+
+    await expect(check).resolves.toEqual({ status: 'invalid' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('ends every concurrent wait on a tap', async () => {
+    stubFetch()
+    const { actions, channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+    vi.useFakeTimers()
+
+    const checks = Promise.all([
+      channel.check(ticket, { waitMs: 60_000 }),
+      channel.check(ticket, { waitMs: 60_000 }),
+    ])
+    actions.tap(APPROVE)
+
+    // One approval, one winner.
+    await expect(checks).resolves.toEqual([
+      { status: 'approved' },
+      { status: 'invalid' },
+    ])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('expires', async () => {
+    stubFetch()
+    let time = NOW
+    const { channel } = makePushChannel({ now: () => time })
+    const ticket = await channel.request(REQUEST)
+
+    time = ticket.expiresAt
+
+    expect(await channel.check(ticket, { waitMs: 10 })).toEqual({
+      status: 'expired',
+    })
+  })
+
+  it('ignores a tap after expiry', async () => {
+    stubFetch()
+    let time = NOW
+    const { actions, channel } = makePushChannel({ now: () => time })
+    const ticket = await channel.request(REQUEST)
+
+    time = ticket.expiresAt
+    actions.tap(APPROVE)
+
+    expect(await channel.check(ticket, {})).toEqual({ status: 'expired' })
+  })
+
+  it('expires a decision that was not read in time', async () => {
+    stubFetch()
+    let time = NOW
+    const { actions, channel } = makePushChannel({ now: () => time })
+    const ticket = await channel.request(REQUEST)
+    actions.tap(APPROVE)
+
+    time = ticket.expiresAt
+
+    expect(await channel.check(ticket, {})).toEqual({ status: 'expired' })
+  })
+
+  it('stops waiting at expiry', async () => {
+    stubFetch()
+    vi.useFakeTimers({ now: NOW })
+    const { channel } = makePushChannel({ now: Date.now })
+    const ticket = await channel.request(REQUEST)
+    vi.advanceTimersByTime(299_000)
+    const settled = vi.fn()
+
+    void channel.check(ticket, { waitMs: 60_000 }).then(settled)
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(settled).toHaveBeenCalledExactlyOnceWith({ status: 'expired' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('rejects and forgets the request when every target fails', async () => {
+    stubFetch(() => new Response('boom', { status: 500 }))
+    const { actions, channel } = makePushChannel()
+
+    const error = await rejectionOf(channel.request(REQUEST))
+    actions.tap(APPROVE)
+
+    expect(error?.message).toContain('500')
+    expect(error?.message).not.toContain('req-1')
+    expect(await channel.check(PUSH_TICKET, {})).toEqual({ status: 'invalid' })
+  })
+
+  it('succeeds when one of several targets accepts', async () => {
+    stubFetch(url =>
+      url.endsWith('mobile_app_alice')
+        ? new Response('boom', { status: 500 })
+        : new Response('[]'),
+    )
+    const { channel } = makePushChannel()
+
+    await expect(
+      channel.request(actionsRequest([unlock(['alice', 'bob'])])),
+    ).resolves.toEqual(PUSH_TICKET)
+  })
+})
+
+/** The parts of the websocket client the action source uses. */
+function fakeClient(options: { ready?: boolean; failure?: Error } = {}) {
+  const readyCallbacks: Array<() => void> = []
+  const subscriptions: Array<{
+    message: Record<string, unknown>
+    onEvent: (message: HAIncomingMessage) => void
+  }> = []
+  let ready = options.ready ?? false
+  const client = {
+    isReady: () => ready,
+    onReady: (callback: () => void) => {
+      readyCallbacks.push(callback)
+    },
+    subscribe: async (
+      message: Record<string, unknown>,
+      onEvent: (message: HAIncomingMessage) => void,
+    ) => {
+      subscriptions.push({ message, onEvent })
+      if (options.failure) throw options.failure
+    },
+  }
+  return {
+    client: client as unknown as HAWebSocketClient,
+    subscriptions,
+    connect() {
+      ready = true
+      for (const callback of readyCallbacks) callback()
+    },
+    emit(event: unknown) {
+      subscriptions.at(-1)?.onEvent({ type: 'event', id: 1, event })
+    },
+  }
+}
+
+const SUBSCRIBE = {
+  type: 'subscribe_events',
+  event_type: 'mobile_app_notification_action',
+}
+
+function actionEvent(action: unknown) {
+  return {
+    event_type: 'mobile_app_notification_action',
+    data: { action },
+  }
+}
+
+/** A socket the test plays the Home Assistant side of. */
+class FakeSocket {
+  static instances: FakeSocket[] = []
+  sent: Array<Record<string, unknown>> = []
+  onmessage: ((event: { data: string }) => void) | null = null
+  onerror: (() => void) | null = null
+  onclose: (() => void) | null = null
+
+  constructor(readonly url: string) {
+    FakeSocket.instances.push(this)
+  }
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data))
+  }
+
+  close(): void {
+    this.onclose?.()
+  }
+
+  receive(message: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(message) })
+  }
+}
+
+describe('createHAActionSource', () => {
+  afterEach(() => {
+    FakeSocket.instances = []
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('hears the taps of a real client, across a reconnection', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeSocket)
+    const client = new HAWebSocketClient({
+      url: 'ws://ha.local:8123/api/websocket',
+      token: TOKEN,
+      reconnectBaseMs: 10,
+    })
+    const received: string[] = []
+    createHAActionSource(client).onAction(a => received.push(a))
+    client.start()
+
+    for (const tap of ['first', 'second']) {
+      const socket = FakeSocket.instances.at(-1)!
+      socket.receive({ type: 'auth_required' })
+      socket.receive({ type: 'auth_ok' })
+      const subscribe = socket.sent.at(-1)!
+      expect(subscribe).toEqual({ ...SUBSCRIBE, id: expect.any(Number) })
+      const { id } = subscribe
+      socket.receive({ id, type: 'result', success: true, result: null })
+      socket.receive({ id, type: 'event', event: actionEvent(tap) })
+      socket.close()
+      await vi.advanceTimersByTimeAsync(10)
+    }
+
+    expect(FakeSocket.instances).toHaveLength(3)
+    expect(received).toEqual(['first', 'second'])
+    await client.close()
+  })
+
+  it('subscribes once the client is ready', () => {
+    const fake = fakeClient()
+
+    createHAActionSource(fake.client)
+    expect(fake.subscriptions).toEqual([])
+    fake.connect()
+
+    expect(fake.subscriptions.map(s => s.message)).toEqual([SUBSCRIBE])
+  })
+
+  it('subscribes at once on a client that is already ready', () => {
+    const fake = fakeClient({ ready: true })
+
+    createHAActionSource(fake.client)
+
+    expect(fake.subscriptions.map(s => s.message)).toEqual([SUBSCRIBE])
+  })
+
+  it('subscribes again after a reconnection', () => {
+    const fake = fakeClient()
+    const received: string[] = []
+    createHAActionSource(fake.client).onAction(a => received.push(a))
+
+    fake.connect()
+    fake.connect()
+    fake.emit(actionEvent('A'))
+
+    expect(fake.subscriptions.map(s => s.message)).toEqual([
+      SUBSCRIBE,
+      SUBSCRIBE,
+    ])
+    expect(received).toEqual(['A'])
+  })
+
+  it('forwards the action to every listener until it unsubscribes', () => {
+    const fake = fakeClient({ ready: true })
+    const source = createHAActionSource(fake.client)
+    const first: string[] = []
+    const second: string[] = []
+    const stop = source.onAction(a => first.push(a))
+    source.onAction(a => second.push(a))
+
+    fake.emit(actionEvent('A'))
+    stop()
+    fake.emit(actionEvent('B'))
+
+    expect(first).toEqual(['A'])
+    expect(second).toEqual(['A', 'B'])
+  })
+
+  it.each([
+    ['no event', undefined],
+    ['a null event', null],
+    ['a text event', 'A'],
+    ['no data', {}],
+    ['null data', { data: null }],
+    ['text data', { data: 'A' }],
+    ['no action', { data: {} }],
+    ['a numeric action', actionEvent(1)],
+    ['an object action', actionEvent({ action: 'A' })],
+  ])('ignores %s', (_, event) => {
+    const fake = fakeClient({ ready: true })
+    const listener = vi.fn()
+    createHAActionSource(fake.client).onAction(listener)
+
+    expect(() => fake.emit(event)).not.toThrow()
+    expect(listener).not.toHaveBeenCalled()
+  })
+
+  it('survives a listener that throws', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const fake = fakeClient({ ready: true })
+    const source = createHAActionSource(fake.client)
+    const listener = vi.fn()
+    source.onAction(() => {
+      throw new Error('boom')
+    })
+    source.onAction(listener)
+
+    expect(() => fake.emit(actionEvent('A'))).not.toThrow()
+
+    expect(listener).toHaveBeenCalledExactlyOnceWith('A')
+    expect(warn).toHaveBeenCalledOnce()
+  })
+
+  it('warns when the subscription fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const fake = fakeClient({ ready: true, failure: new Error('refused') })
+
+    createHAActionSource(fake.client)
+
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        'HA subscribe_events failed: refused',
+      ),
+    )
   })
 })

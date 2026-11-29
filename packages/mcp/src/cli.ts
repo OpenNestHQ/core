@@ -2,14 +2,20 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
-import { DeviceRegistry } from '@opennest/devices'
+import { DeviceRegistry, HAWebSocketClient, toHaWsUrl } from '@opennest/devices'
 import type { Device, InventoryYaml } from '@opennest/devices'
 import { createApprovalMiddleware, OpenNestClient } from '@opennest/sdk'
 import yaml from 'js-yaml'
 import type { HumanApprovalChannel } from './approval/channel.js'
-import { createHomeAssistantChannel } from './approval/homeassistant.js'
+import {
+  createHAActionSource,
+  createHomeAssistantChannel,
+} from './approval/homeassistant.js'
 import { levelFor, parseApprovalConfig } from './approval/policy.js'
-import type { ApprovalConfig } from './approval/policy.js'
+import type {
+  ApprovalConfig,
+  HomeAssistantApprovalConfig,
+} from './approval/policy.js'
 import { DEFAULT_MAX_FAILED_RESUMES } from './runtime.js'
 import { createOpenNestServer } from './server.js'
 import type { DeviceResourceEntry } from './server.js'
@@ -94,25 +100,51 @@ function readApprovalConfig(raw: unknown, yamlPath: string): ApprovalConfig {
   }
 }
 
-/** The channels the `approval` section configures. */
-function approvalChannels(
-  config: ApprovalConfig,
+interface HomeAssistantSettings {
+  url: string
+  token: string
+  config: HomeAssistantApprovalConfig
+}
+
+/**
+ * What the Home Assistant channel needs, when the `approval` section
+ * configures it. Opens no connection.
+ */
+function homeAssistantSettings(
+  { homeassistant }: ApprovalConfig,
   inventory: Inventory | undefined,
-): HumanApprovalChannel[] {
-  const { homeassistant } = config
-  if (homeassistant === undefined) return []
-  if (homeassistant.mode === 'actionable') {
-    throw new CliConfigError(
-      'approval.homeassistant.mode "actionable" is not supported yet',
-    )
-  }
+): HomeAssistantSettings | undefined {
+  if (homeassistant === undefined) return undefined
   const { url, token } = inventory?.drivers?.homeassistant ?? {}
   if (typeof url !== 'string' || !url || typeof token !== 'string' || !token) {
     throw new CliConfigError(
       'approval.homeassistant needs the homeassistant driver (url and token) in drivers',
     )
   }
-  return [createHomeAssistantChannel({ url, token, config: homeassistant })]
+  return { url, token, config: homeassistant }
+}
+
+/** The configured channels, and how to close what they opened. */
+function openApprovalChannels(settings: HomeAssistantSettings | undefined): {
+  channels: HumanApprovalChannel[]
+  close: () => Promise<void>
+} {
+  if (settings === undefined) return { channels: [], close: async () => {} }
+  if (settings.config.mode === 'code') {
+    return {
+      channels: [createHomeAssistantChannel(settings)],
+      close: async () => {},
+    }
+  }
+  // Button taps arrive as events, on a connection of the channel's own.
+  const socket = new HAWebSocketClient({
+    url: toHaWsUrl(settings.url.replace(/\/+$/, '')),
+    token: settings.token,
+  })
+  const actions = createHAActionSource(socket)
+  const channel = createHomeAssistantChannel({ ...settings, actions })
+  socket.start()
+  return { channels: [channel], close: () => socket.close() }
 }
 
 /** Resolves once the server is connected; returns an idempotent shutdown. */
@@ -137,7 +169,7 @@ export async function runCli(
 
   // Checked before the registry: a rejected configuration opens no connection.
   const config = readApprovalConfig(inventory?.approval, yamlPath)
-  const channels = approvalChannels(config, inventory)
+  const homeAssistant = homeAssistantSettings(config, inventory)
 
   let registry: DeviceRegistry
   try {
@@ -164,20 +196,32 @@ export async function runCli(
     )
   }
 
-  let closing: Promise<void> | null = null
-  const shutdown = (): Promise<void> => {
-    closing ??= client.close().catch((error: unknown) => {
-      // Best-effort: diagnostics go to stderr, never stdout.
-      console.error(`Failed to close devices: ${(error as Error).message}`)
+  // Opened once the devices are ready: a failed start leaves nothing open.
+  const approval = openApprovalChannels(homeAssistant)
+
+  // Best-effort: diagnostics go to stderr, never stdout.
+  const closeOrReport = (what: string, close: Promise<void>): Promise<void> =>
+    close.catch((error: unknown) => {
+      console.error(`Failed to close ${what}: ${(error as Error).message}`)
     })
-    return closing
+
+  let closing: Promise<unknown> | null = null
+  const shutdown = async (): Promise<void> => {
+    closing ??= Promise.all([
+      closeOrReport('devices', client.close()),
+      closeOrReport('the approval connection', approval.close()),
+    ])
+    await closing
   }
 
   const server = createOpenNestServer({
     client,
     devices,
     maxFailedResumes,
-    approval: { channels, inlineWaitMs: config.inlineWaitSeconds * 1000 },
+    approval: {
+      channels: approval.channels,
+      inlineWaitMs: config.inlineWaitSeconds * 1000,
+    },
   })
   // The host closing stdin closes the transport: release the drivers.
   server.server.onclose = () => {

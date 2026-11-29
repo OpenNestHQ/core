@@ -2,7 +2,10 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createHomeAssistantChannel } from './approval/homeassistant.js'
+import {
+  createHAActionSource,
+  createHomeAssistantChannel,
+} from './approval/homeassistant.js'
 import {
   toDeviceEntries,
   CliConfigError,
@@ -10,7 +13,13 @@ import {
   runCli,
 } from './cli.js'
 import { createOpenNestServer } from './server.js'
+import { HAWebSocketClient } from '@opennest/devices'
 import type { OpenNestClient } from '@opennest/sdk'
+
+const { ACTION_SOURCE, registryFailure } = vi.hoisted(() => ({
+  ACTION_SOURCE: { onAction: () => () => {} },
+  registryFailure: { error: undefined as Error | undefined },
+}))
 
 // A successful start must neither take over the test process stdio nor open a
 // real Home Assistant connection.
@@ -23,14 +32,29 @@ vi.mock('./server.js', () => ({
 }))
 vi.mock('./approval/homeassistant.js', () => ({
   createHomeAssistantChannel: vi.fn(() => ({ name: 'Home Assistant' })),
+  createHAActionSource: vi.fn(() => ACTION_SOURCE),
 }))
 vi.mock('@opennest/devices', async importOriginal => {
   const actual = await importOriginal<typeof import('@opennest/devices')>()
   class OfflineRegistry extends actual.DeviceRegistry {
-    override async whenReady(): Promise<void> {}
+    override async whenReady(): Promise<void> {
+      if (registryFailure.error) throw registryFailure.error
+    }
   }
-  return { ...actual, DeviceRegistry: OfflineRegistry }
+  /** The approval websocket; the HA driver keeps the real one. */
+  const HAWebSocketClient = vi.fn(
+    class {
+      start = vi.fn()
+      close = vi.fn(async () => {})
+    },
+  )
+  return { ...actual, DeviceRegistry: OfflineRegistry, HAWebSocketClient }
 })
+
+/** The approval websocket client the CLI created, if any. */
+function actionClient() {
+  return vi.mocked(HAWebSocketClient).mock.instances[0]!
+}
 
 const MOCK_DRIVER = `drivers:
   mock: {}
@@ -129,6 +153,7 @@ describe('runCli', () => {
 describe('runCli approval wiring', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    registryFailure.error = undefined
   })
 
   it('rejects an invalid approval section', async () => {
@@ -158,18 +183,6 @@ describe('runCli approval wiring', () => {
 `)
     expect(error.message).toBe(
       'approval.homeassistant needs the homeassistant driver (url and token) in drivers',
-    )
-    expect(createOpenNestServer).not.toHaveBeenCalled()
-  })
-
-  it('rejects the actionable mode, which is not supported yet', async () => {
-    const error = await startupError(`${HA_DRIVER}approval:
-  homeassistant:
-    notify: { default: notify.mobile_app_phone }
-    mode: actionable
-`)
-    expect(error.message).toBe(
-      'approval.homeassistant.mode "actionable" is not supported yet',
     )
     expect(createOpenNestServer).not.toHaveBeenCalled()
   })
@@ -217,7 +230,86 @@ describe('runCli approval wiring', () => {
       },
     })
     expect(options.approval?.channels).toEqual([{ name: 'Home Assistant' }])
+    expect(HAWebSocketClient).not.toHaveBeenCalled()
+    expect(createHAActionSource).not.toHaveBeenCalled()
     await shutdown()
+  })
+
+  const ACTIONABLE = `${HA_DRIVER}approval:
+  homeassistant:
+    notify: { default: notify.mobile_app_phone }
+    mode: actionable
+`
+
+  it('listens for notification actions in actionable mode', async () => {
+    const { options, shutdown } = await start(ACTIONABLE)
+
+    expect(HAWebSocketClient).toHaveBeenCalledExactlyOnceWith({
+      url: 'ws://127.0.0.1:9/api/websocket',
+      token: 'test-token',
+    })
+    const client = actionClient()
+    expect(createHAActionSource).toHaveBeenCalledExactlyOnceWith(client)
+    expect(client.start).toHaveBeenCalledOnce()
+    // The source subscribes from `onReady`, so it must exist before the start.
+    expect(
+      vi.mocked(createHAActionSource).mock.invocationCallOrder[0],
+    ).toBeLessThan(vi.mocked(client.start).mock.invocationCallOrder[0]!)
+    expect(createHomeAssistantChannel).toHaveBeenCalledExactlyOnceWith({
+      url: 'http://127.0.0.1:9',
+      token: 'test-token',
+      config: {
+        notify: { default: 'notify.mobile_app_phone', owners: {} },
+        codeTtlSeconds: 300,
+        mode: 'actionable',
+      },
+      actions: ACTION_SOURCE,
+    })
+    expect(options.approval?.channels).toEqual([{ name: 'Home Assistant' }])
+    expect(client.close).not.toHaveBeenCalled()
+    await shutdown()
+  })
+
+  it('strips trailing slashes from the websocket url', async () => {
+    const { shutdown } = await start(
+      ACTIONABLE.replace('http://127.0.0.1:9', 'http://127.0.0.1:9//'),
+    )
+
+    expect(HAWebSocketClient).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: 'ws://127.0.0.1:9/api/websocket' }),
+    )
+    await shutdown()
+  })
+
+  it('closes the action client on shutdown, once', async () => {
+    const { shutdown } = await start(ACTIONABLE)
+
+    await Promise.all([shutdown(), shutdown()])
+
+    expect(actionClient().close).toHaveBeenCalledOnce()
+  })
+
+  it('closes the action client even when the devices fail to close', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client, shutdown } = await start(ACTIONABLE)
+    vi.spyOn(client, 'close').mockRejectedValue(new Error('stuck'))
+
+    await shutdown()
+
+    expect(actionClient().close).toHaveBeenCalledOnce()
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      'Failed to close devices: stuck',
+    )
+    error.mockRestore()
+  })
+
+  it('opens no action client when the devices fail to initialize', async () => {
+    registryFailure.error = new Error('unreachable')
+
+    const error = await startupError(ACTIONABLE)
+
+    expect(error.message).toContain('unreachable')
+    expect(HAWebSocketClient).not.toHaveBeenCalled()
   })
 })
 
