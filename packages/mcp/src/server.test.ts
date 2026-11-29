@@ -4,7 +4,7 @@ import {
   LATEST_PROTOCOL_VERSION,
 } from '@modelcontextprotocol/server'
 import type { JSONRPCMessage } from '@modelcontextprotocol/server'
-import type { RunResult, Session } from '@opennest/sdk'
+import type { RunResult, Session, UserInteraction } from '@opennest/sdk'
 import { createOpenNestServer } from './server.js'
 import type { OpenNestServerOptions } from './server.js'
 
@@ -171,6 +171,88 @@ describe('createOpenNestServer', () => {
       )
     }
     expect(JSON.stringify(calls)).not.toContain('interactionId')
+    await c.close()
+  })
+
+  it('describes the approval answer and the inline push wait', async () => {
+    const c = await connect({ client: stubClient(), devices: DEVICES })
+    const { result } = await c.request('tools/list')
+    const byName = Object.fromEntries(result.tools.map((t: Rpc) => [t.name, t]))
+    const wait =
+      'A push approval may wait up to ~20 s inline (other tools wait meanwhile).'
+    expect(byName.respond.description).toBe(
+      'Answer the pending interaction of a `waiting_for_user` result, or pass the user\'s approval code for a `waiting_for_approval` result ({ "type": "approval", "code" }). The `type` must match; no id is needed. ' +
+        wait,
+    )
+    expect(byName.run_dsl.description).toContain(wait)
+    await c.close()
+  })
+
+  it('passes the approval options to the runtime', async () => {
+    const interaction: UserInteraction = {
+      id: 'approval_1',
+      type: 'confirmation',
+      message: 'Unlock?',
+      approval: {
+        level: 'out_of_band_code',
+        subject: { kind: 'actions', actions: [] },
+      },
+    }
+    let paused = false
+    const client = stubClient(async () => {
+      paused = true
+      return { ...OK, status: 'awaiting_interaction', interaction }
+    })
+    client.getPendingInteraction = () => (paused ? interaction : null)
+    const codes: (string | undefined)[] = []
+    const c = await connect({
+      client,
+      devices: DEVICES,
+      approval: {
+        channels: [
+          {
+            name: 'fake',
+            level: 'out_of_band_code',
+            supports: () => true,
+            request: async request => ({
+              requestId: request.requestId,
+              channel: 'fake',
+              method: 'code',
+              expiresAt: Date.now() + 300_000,
+            }),
+            check: async (_ticket, { code }) => {
+              codes.push(code)
+              return { status: 'pending' }
+            },
+            release: () => {},
+          },
+        ],
+      },
+    })
+    const run = await c.request('tools/call', {
+      name: 'run_dsl',
+      arguments: { dsl: 'lock[entrance].locked = off' },
+    })
+    expect(run.result.structuredContent.status).toBe('waiting_for_approval')
+    for (const response of [
+      { type: 'approval', code: '012345' },
+      { type: 'approval' },
+    ]) {
+      const check = await c.request('tools/call', {
+        name: 'respond',
+        arguments: { response },
+      })
+      expect(check.result.structuredContent.status).toBe('waiting_for_approval')
+    }
+    expect(codes).toEqual(['012345', undefined])
+
+    // A malformed code is rejected by the schema, without being echoed.
+    const bad = await c.request('tools/call', {
+      name: 'respond',
+      arguments: { response: { type: 'approval', code: '98765x' } },
+    })
+    expect(JSON.stringify(bad)).not.toContain('98765x')
+    expect(codes).toHaveLength(2)
     await c.close()
   })
 

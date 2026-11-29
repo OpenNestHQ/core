@@ -41,6 +41,24 @@ describe('buildInstructions', () => {
     }
   })
 
+  it('documents the approval flow', () => {
+    expect(text).toContain('waiting_for_approval')
+    expect(text).toMatch(/you cannot approve/i)
+    expect(text).toMatch(/approve on their phone/i)
+    expect(text).toContain('{ type: "approval", code }')
+  })
+
+  it.each([
+    'approval_required',
+    'approval_unavailable',
+    'approval_denied',
+    'approval_expired',
+    'invalid_code',
+    'no_pending_approval',
+  ])('lists the error code %s', code => {
+    expect(text).toContain(`- \`${code}\`:`)
+  })
+
   it('documents invalid_response as retryable', () => {
     expect(text).toContain('invalid_response')
     expect(text).toMatch(/invalid_response[^\n]*retr/i)

@@ -1,15 +1,18 @@
 import { McpServer } from '@modelcontextprotocol/server'
+import type { z } from 'zod'
 import type { Session } from '@opennest/sdk'
 import { buildInstructions } from './instructions.js'
 import type { ToolResult } from './result.js'
 import { createGuardedRuntime } from './runtime.js'
-import type { InteractionClient } from './runtime.js'
+import type { ApprovalOptions, InteractionClient } from './runtime.js'
 import {
   answerSuggestionInputSchema,
   emptyInputSchema,
   respondInputSchema,
+  respondResponseSchema,
   runDslInputSchema,
 } from './schemas.js'
+import type { RespondAnswer } from './schemas.js'
 import {
   answerSuggestionTool,
   cancelTool,
@@ -32,6 +35,22 @@ export interface OpenNestServerOptions {
   client: InteractionClient & { getSession(): Session; buildPrompt(): string }
   devices: DeviceResourceEntry[]
   maxFailedResumes?: number
+  /** The channels that can reach a human for actions needing approval. */
+  approval?: ApprovalOptions
+}
+
+const PUSH_WAIT_NOTE =
+  'A push approval may wait up to ~20 s inline (other tools wait meanwhile).'
+
+/** Drop an `undefined` code: optional properties must be absent. */
+function toRespondAnswer(
+  response: z.infer<typeof respondResponseSchema>,
+): RespondAnswer {
+  if (response.type !== 'approval') return response
+  return {
+    type: 'approval',
+    ...(response.code !== undefined ? { code: response.code } : {}),
+  }
 }
 
 // Single-flight queue: OpenNestClient is non-reentrant. A rejected handler
@@ -55,12 +74,13 @@ function toMcpResult(result: ToolResult) {
 export function createOpenNestServer(
   options: OpenNestServerOptions,
 ): McpServer {
-  const { client, devices, maxFailedResumes } = options
+  const { client, devices, maxFailedResumes, approval } = options
   const reference = client.buildPrompt()
   const deps = {
     client,
     runtime: createGuardedRuntime(client, {
       ...(maxFailedResumes !== undefined ? { maxFailedResumes } : {}),
+      ...(approval !== undefined ? { approval } : {}),
     }),
   }
   const enqueue = createQueue()
@@ -77,8 +97,7 @@ export function createOpenNestServer(
     'run_dsl',
     {
       title: 'Run HomeDSL',
-      description:
-        'Parse, validate and execute a HomeDSL program. Set dryRun to only check it. If the result is `waiting_for_user`, ask the user and answer with `respond`.',
+      description: `Parse, validate and execute a HomeDSL program. Set dryRun to only check it. If the result is \`waiting_for_user\`, ask the user and answer with \`respond\`. ${PUSH_WAIT_NOTE}`,
       inputSchema: runDslInputSchema,
       annotations: { destructiveHint: true, openWorldHint: true },
     },
@@ -91,12 +110,14 @@ export function createOpenNestServer(
     'respond',
     {
       title: 'Respond to interaction',
-      description:
-        'Answer the pending user interaction reported by a `waiting_for_user` result. The `type` must match the interaction; no id is needed.',
+      description: `Answer the pending interaction of a \`waiting_for_user\` result, or pass the user's approval code for a \`waiting_for_approval\` result ({ "type": "approval", "code" }). The \`type\` must match; no id is needed. ${PUSH_WAIT_NOTE}`,
       inputSchema: respondInputSchema,
       annotations: { destructiveHint: true, openWorldHint: true },
     },
-    input => enqueue(() => respondTool(deps, input)).then(toMcpResult),
+    ({ response }) =>
+      enqueue(() =>
+        respondTool(deps, { response: toRespondAnswer(response) }),
+      ).then(toMcpResult),
   )
   server.registerTool(
     'answer_suggestion',

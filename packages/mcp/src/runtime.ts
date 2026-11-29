@@ -642,6 +642,8 @@ export function createGuardedRuntime(
     try {
       const result = await client.cancel()
       executedBaseline = client.getSession().history.length
+      // The VM dropped every open suggestion, so their counters go too.
+      failedSuggestions.clear()
       return toToolResult(result)
     } catch (error) {
       return coreErrorResult(error)

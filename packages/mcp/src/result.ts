@@ -121,11 +121,16 @@ export function toMissingParameterSummary(
 /**
  * Project a VM `UserInteraction` into an agent-facing prompt. The core's
  * message is passed through verbatim. Returns `null` for interaction types
- * outside the six core variants (safety net for host-registered handlers).
+ * outside the six core variants (safety net for host-registered handlers),
+ * and for interactions that require a human approval: the agent must never
+ * see one as a question it can answer.
  */
 export function toInteractionPrompt(
   interaction: UserInteraction,
 ): InteractionPrompt | null {
+  if ('approval' in interaction && interaction.approval !== undefined) {
+    return null
+  }
   switch (interaction.type) {
     case 'device_selection':
       return {

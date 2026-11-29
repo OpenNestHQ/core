@@ -779,6 +779,28 @@ describe('createGuardedRuntime', () => {
     })
   })
 
+  describe('cancel', () => {
+    it('resets the invalid-answer counters of suggestions', async () => {
+      const fake = fakeClient(null)
+      fake.answerSuggestion.mockResolvedValue(
+        errorResult('invalid_response', 'out of range'),
+      )
+      fake.cancel.mockResolvedValue(runResult())
+      const runtime = createGuardedRuntime(fake.client, {
+        maxFailedResumes: 1,
+      })
+      const bad = { type: 'number_input' as const, value: 500 }
+      await runtime.answerSuggestion('s1', bad)
+
+      await runtime.cancel()
+
+      expect(await runtime.answerSuggestion('s1', bad)).toStrictEqual(
+        failed('invalid_response', 'out of range'),
+      )
+      expect(fake.dismissSuggestion).not.toHaveBeenCalled()
+    })
+  })
+
   describe('core_error', () => {
     it('returns core_error when resumePending throws', async () => {
       const { client, resumePending } = fakeClient(deviceSelection)
