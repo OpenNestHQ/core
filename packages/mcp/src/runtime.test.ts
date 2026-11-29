@@ -857,6 +857,8 @@ describe('createGuardedRuntime', () => {
 
 describe('approval', () => {
   const ISSUED_CODE = '424242'
+  // Codes the agent relays in this block; results must not echo them either.
+  const SUBMITTED_CODES = ['123456', '000000']
   const NOW = Date.parse('2026-11-29T10:00:00.000Z')
   const EXPIRES_AT = NOW + 300_000
 
@@ -911,7 +913,11 @@ describe('approval', () => {
   afterAll(() => {
     expect(results.length).toBeGreaterThan(0)
     for (const result of results) {
-      expect(JSON.stringify(result)).not.toContain(ISSUED_CODE)
+      const json = JSON.stringify(result)
+      expect(json).not.toContain(ISSUED_CODE)
+      for (const submitted of SUBMITTED_CODES) {
+        expect(json).not.toContain(submitted)
+      }
     }
   })
 
@@ -921,27 +927,32 @@ describe('approval', () => {
       level?: AssuranceLevel
       method?: ApprovalMethod
       requestFails?: boolean
+      checkFails?: boolean
+      expiresAt?: number
       supports?: boolean
       checks?: ApprovalCheck[]
     } = {},
   ) {
     const name = opts.name ?? 'fake'
     const method = opts.method ?? 'code'
-    // The channel holds the code it sent; it must never reach a result.
-    const issued = { code: ISSUED_CODE }
+    // The channel's ticket and errors carry the code it sent: the runtime
+    // gets to see it, and must never put it in a result.
     const request = vi.fn(async (req: ApprovalRequest) => {
-      if (opts.requestFails === true) throw new Error('channel unreachable')
-      return {
+      if (opts.requestFails === true) throw new Error(ISSUED_CODE)
+      const ticket: ApprovalTicket & { code: string } = {
         requestId: req.requestId,
         channel: name,
         method,
-        expiresAt: EXPIRES_AT,
-      } satisfies ApprovalTicket
+        expiresAt: opts.expiresAt ?? EXPIRES_AT,
+        code: ISSUED_CODE,
+      }
+      return ticket
     })
     const checks = [...(opts.checks ?? [])]
-    const check = vi.fn<HumanApprovalChannel['check']>(
-      async () => checks.shift() ?? { status: 'pending' },
-    )
+    const check = vi.fn<HumanApprovalChannel['check']>(async () => {
+      if (opts.checkFails === true) throw new Error(ISSUED_CODE)
+      return checks.shift() ?? { status: 'pending' }
+    })
     const release = vi.fn<HumanApprovalChannel['release']>()
     const supports = vi.fn(
       (req: ApprovalRequest) =>
@@ -955,7 +966,7 @@ describe('approval', () => {
       check,
       release,
     }
-    return { channel, request, check, release, supports, issued }
+    return { channel, request, check, release, supports }
   }
 
   function setup(
@@ -1446,5 +1457,151 @@ describe('approval', () => {
     expect(a.release).toHaveBeenCalledTimes(1)
     expect(fake.resumePending).not.toHaveBeenCalled()
     expect(runtime.getPendingApproval()).toBeNull()
+  })
+  it('cancels when the denial resume pauses again', async () => {
+    const a = fakeChannel({ checks: [{ status: 'denied' }] })
+    const { runtime, fake } = setup([a.channel])
+    seen(await runtime.runDsl('$lock.locked = false'))
+    fake.resumePending.mockImplementation(async () => {
+      fake.setPending(deviceSelection)
+      return runResult({
+        status: 'awaiting_interaction',
+        interaction: deviceSelection,
+      })
+    })
+
+    const result = seen(
+      await runtime.respond({ type: 'approval', code: '123456' }),
+    )
+
+    expect(result).toStrictEqual(
+      failed('approval_denied', 'The user denied the action.'),
+    )
+    expect(fake.resumePending).toHaveBeenCalledWith({
+      type: 'confirmation',
+      confirmed: false,
+    })
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not cancel after a terminal denial resume', async () => {
+    const a = fakeChannel({ checks: [{ status: 'denied' }] })
+    const { runtime, fake } = setup([a.channel])
+    seen(await runtime.runDsl('$lock.locked = false'))
+
+    seen(await runtime.respond({ type: 'approval', code: '123456' }))
+
+    expect(fake.cancel).not.toHaveBeenCalled()
+  })
+
+  it('treats a ticket with an invalid expiry like a failed send', async () => {
+    const bad = fakeChannel({ name: 'bad', expiresAt: Number.NaN })
+    const good = fakeChannel({ name: 'good' })
+    const both = setup([bad.channel, good.channel])
+
+    const result = seen(await both.runtime.runDsl('$lock.locked = false'))
+
+    expect(bad.release).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({
+      status: 'waiting_for_approval',
+      approval: { channel: 'good' },
+    })
+
+    const onlyBad = fakeChannel({ expiresAt: Number.POSITIVE_INFINITY })
+    const single = setup([onlyBad.channel])
+    const unavailable = seen(
+      await single.runtime.runDsl('$lock.locked = false'),
+    )
+    expect(unavailable).toMatchObject({
+      error: { code: 'approval_unavailable' },
+    })
+    expect(onlyBad.release).toHaveBeenCalledTimes(1)
+    expect(single.fake.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels when an approved resume is refused by the core', async () => {
+    const a = fakeChannel({ checks: [{ status: 'approved' }] })
+    const { runtime, fake } = setup([a.channel])
+    seen(await runtime.runDsl('$lock.locked = false'))
+    // The core refuses the answer and stays paused on the approval.
+    fake.resumePending.mockResolvedValue(
+      errorResult('interaction_id_mismatch', 'stale interaction'),
+    )
+
+    const result = seen(
+      await runtime.respond({ type: 'approval', code: '123456' }),
+    )
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: { code: 'interaction_aborted' },
+    })
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+    expect(runtime.getPendingApproval()).toBeNull()
+  })
+
+  it('cancels when an approved resume errors with the core still paused', async () => {
+    const a = fakeChannel({ checks: [{ status: 'approved' }] })
+    const { runtime, fake } = setup([a.channel])
+    seen(await runtime.runDsl('$lock.locked = false'))
+    fake.resumePending.mockResolvedValue(errorResult('boom', 'driver failed'))
+
+    const result = seen(
+      await runtime.respond({ type: 'approval', code: '123456' }),
+    )
+
+    expect(result).toMatchObject({ error: { code: 'interaction_aborted' } })
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports an ordinary error once an approved resume has ended', async () => {
+    const a = fakeChannel({ checks: [{ status: 'approved' }] })
+    const { runtime, fake } = setup([a.channel])
+    seen(await runtime.runDsl('$lock.locked = false'))
+    fake.resumePending.mockImplementation(async () => {
+      fake.setPending(null)
+      return errorResult('boom', 'driver failed')
+    })
+
+    const result = seen(
+      await runtime.respond({ type: 'approval', code: '123456' }),
+    )
+
+    expect(result).toStrictEqual(failed('execution_failed', 'driver failed'))
+    expect(fake.cancel).not.toHaveBeenCalled()
+  })
+
+  it('hides an expired ticket from getPendingApproval', async () => {
+    const a = fakeChannel()
+    const fake = fakeClient(null)
+    fake.runDsl.mockImplementation(async () => {
+      fake.setPending(approvalInteraction)
+      return runResult({
+        status: 'awaiting_interaction',
+        interaction: approvalInteraction,
+      })
+    })
+    let now = NOW
+    const runtime = createGuardedRuntime(fake.client, {
+      approval: { channels: [a.channel], now: () => now },
+    })
+    seen(await runtime.runDsl('$lock.locked = false'))
+    expect(runtime.getPendingApproval()).not.toBeNull()
+
+    now = EXPIRES_AT
+    expect(runtime.getPendingApproval()).toBeNull()
+  })
+
+  it('keeps waiting when the channel check throws', async () => {
+    const a = fakeChannel({ checkFails: true })
+    const { runtime, fake } = setup([a.channel])
+    seen(await runtime.runDsl('$lock.locked = false'))
+
+    const result = seen(
+      await runtime.respond({ type: 'approval', code: '123456' }),
+    )
+
+    expect(result).toMatchObject({ status: 'waiting_for_approval' })
+    expect(fake.resumePending).not.toHaveBeenCalled()
   })
 })

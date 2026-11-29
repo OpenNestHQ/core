@@ -101,6 +101,23 @@ const EXPIRED_MESSAGE =
 const INVALID_CODE_MESSAGE =
   'The code is not valid. Ask the user to read it again; never guess it.'
 const NO_PENDING_APPROVAL_MESSAGE = 'No approval is pending.'
+const RESUME_FAILED_MESSAGE =
+  'The approved action could not be resumed; the program was cancelled. Run it again if needed.'
+const ANSWER_SUGGESTION_BLOCKED_MESSAGE =
+  'Resolve the pending interaction with `respond`, or call `cancel`. `answer_suggestion` is disabled until then.'
+
+/** A ticket the runtime can rely on: a known method and a real expiry. */
+function isValidTicket(ticket: unknown): ticket is ApprovalTicket {
+  if (typeof ticket !== 'object' || ticket === null) return false
+  const { channel, method, expiresAt } = ticket as Partial<ApprovalTicket>
+  return (
+    typeof channel === 'string' &&
+    (method === 'code' || method === 'push') &&
+    typeof expiresAt === 'number' &&
+    Number.isFinite(expiresAt) &&
+    !Number.isNaN(new Date(expiresAt).getTime())
+  )
+}
 
 function approvalPromptCopy(ticket: ApprovalTicket): string {
   return ticket.method === 'code'
@@ -273,6 +290,15 @@ export function createGuardedRuntime(
       } catch {
         continue
       }
+      if (!isValidTicket(ticket)) {
+        // Unusable ticket: treat it like a failed send.
+        try {
+          channel.release(ticket)
+        } catch {
+          // nothing more to do for a ticket we will not use
+        }
+        continue
+      }
       pendingApproval = {
         interactionId: interaction.id,
         interactionType: interaction.type,
@@ -344,15 +370,22 @@ export function createGuardedRuntime(
           return coreErrorResult(error)
         }
         failedResumes = 0
+        if (result.status === 'error' && resumeLeftCoreStuck(result)) {
+          // Never leave the core paused with no ticket behind it.
+          await cancelProgram()
+          return failedResult('interaction_aborted', RESUME_FAILED_MESSAGE)
+        }
         return handleRunResult(result)
       }
       case 'denied': {
         releasePending()
         try {
-          await client.resumePending({
+          const result = await client.resumePending({
             type: 'confirmation',
             confirmed: false,
           })
+          // A denial ends the program: never let it run on or pause again.
+          if (result.status === 'awaiting_interaction') await cancelProgram()
         } catch {
           await cancelProgram()
         }
@@ -380,6 +413,20 @@ export function createGuardedRuntime(
         break
     }
     return { status: 'waiting_for_approval', approval: promptFor(held) }
+  }
+
+  /**
+   * After a failed resume: was the answer refused (retryable code), or is the
+   * core still paused? Either way the core must not stay paused.
+   */
+  const resumeLeftCoreStuck = (result: RunResult): boolean => {
+    const code = result.errors[0]?.code
+    if (code !== undefined && RETRYABLE_CODES.includes(code)) return true
+    try {
+      return client.getPendingInteraction() !== null
+    } catch {
+      return true
+    }
   }
 
   /** Returns a blocked result while an approval ticket is held. */
@@ -538,9 +585,7 @@ export function createGuardedRuntime(
     id: string,
     answer: SuggestionResponse,
   ): Promise<ToolResult> => {
-    const held = approvalGuard(
-      'Resolve the pending interaction with `respond`, or call `cancel`. `answer_suggestion` is disabled until then.',
-    )
+    const held = approvalGuard(ANSWER_SUGGESTION_BLOCKED_MESSAGE)
     if (held !== null) return held
     let pending: UserInteraction | null
     try {
@@ -551,7 +596,7 @@ export function createGuardedRuntime(
     if (pending !== null) {
       return blockedResult(
         'interaction_pending',
-        'Resolve the pending interaction with `respond`, or call `cancel`. `answer_suggestion` is disabled until then.',
+        ANSWER_SUGGESTION_BLOCKED_MESSAGE,
         pending,
       )
     }
@@ -604,7 +649,9 @@ export function createGuardedRuntime(
   }
 
   const getPendingApproval = (): ApprovalPrompt | null =>
-    pendingApproval === null ? null : promptFor(pendingApproval)
+    pendingApproval === null || now() >= pendingApproval.ticket.expiresAt
+      ? null
+      : promptFor(pendingApproval)
 
   return {
     runDsl,
