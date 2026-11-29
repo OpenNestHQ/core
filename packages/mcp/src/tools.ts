@@ -1,7 +1,12 @@
 import type { Session } from '@opennest/sdk'
 import { toInteractionPrompt } from './result.js'
 import type { ToolResult } from './result.js'
-import type { GuardedRuntime, InteractionClient } from './runtime.js'
+import type {
+  GuardedRuntime,
+  InteractionClient,
+  RuntimeEnv,
+  RuntimeResult,
+} from './runtime.js'
 import type {
   AnswerSuggestionInput,
   RespondInput,
@@ -23,27 +28,32 @@ function coreError(error: unknown): ToolResult {
   }
 }
 
+// `env` says what the client declared for this call (elicitation).
+
 export function runDslTool(
   deps: ToolDeps,
   input: RunDslInput,
-): Promise<ToolResult> {
+  env?: RuntimeEnv,
+): Promise<RuntimeResult> {
   return input.dryRun === true
-    ? deps.runtime.check(input.dsl)
-    : deps.runtime.runDsl(input.dsl)
+    ? deps.runtime.check(input.dsl, env)
+    : deps.runtime.runDsl(input.dsl, env)
 }
 
 export function respondTool(
   deps: ToolDeps,
   input: RespondInput,
-): Promise<ToolResult> {
-  return deps.runtime.respond(input.response)
+  env?: RuntimeEnv,
+): Promise<RuntimeResult> {
+  return deps.runtime.respond(input.response, env)
 }
 
 export function answerSuggestionTool(
   deps: ToolDeps,
   input: AnswerSuggestionInput,
-): Promise<ToolResult> {
-  return deps.runtime.answerSuggestion(input.suggestionId, input.answer)
+  env?: RuntimeEnv,
+): Promise<RuntimeResult> {
+  return deps.runtime.answerSuggestion(input.suggestionId, input.answer, env)
 }
 
 export function cancelTool(deps: ToolDeps): Promise<ToolResult> {

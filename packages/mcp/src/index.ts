@@ -5,7 +5,14 @@ export type {
   ApprovalOptions,
   GuardedRuntime,
   InteractionClient,
+  RuntimeAnswer,
+  RuntimeEnv,
+  RuntimeResult,
 } from './runtime.js'
+export type {
+  ElicitationForm,
+  ElicitationOutcome,
+} from './approval/elicitation.js'
 export type {
   ApprovalCheck,
   ApprovalRequest,

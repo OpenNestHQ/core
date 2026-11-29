@@ -18,6 +18,17 @@ import type {
   ApprovalTicket,
   HumanApprovalChannel,
 } from './approval/channel.js'
+import {
+  isApproval,
+  isElicitable,
+  toElicitationForm,
+  toQuestionAnswer,
+} from './approval/elicitation.js'
+import type {
+  ElicitableInteraction,
+  ElicitationForm,
+  ElicitationOutcome,
+} from './approval/elicitation.js'
 
 /** Structural subset of `OpenNestClient` consumed by the guarded runtime. */
 export interface InteractionClient {
@@ -35,15 +46,39 @@ export interface InteractionClient {
 /** An answer to the pending interaction, or a request to check an approval. */
 export type RuntimeAnswer = ResumeAnswer | { type: 'approval'; code?: string }
 
+/** What the MCP client declared for the current call. */
+export interface RuntimeEnv {
+  /** The client accepts form-mode elicitation on this call. */
+  elicitation?: boolean
+}
+
+/**
+ * A tool result, or a request for the server to elicit the user. The second
+ * one is internal: the server resolves it and it never reaches the agent.
+ */
+export type RuntimeResult =
+  ToolResult | { status: 'needs_elicitation'; form: ElicitationForm }
+
 export interface GuardedRuntime {
-  runDsl(dsl: string): Promise<ToolResult>
-  check(dsl: string): Promise<ToolResult>
-  respond(answer: RuntimeAnswer): Promise<ToolResult>
-  answerSuggestion(id: string, answer: SuggestionResponse): Promise<ToolResult>
+  runDsl(dsl: string, env?: RuntimeEnv): Promise<RuntimeResult>
+  check(dsl: string, env?: RuntimeEnv): Promise<RuntimeResult>
+  respond(answer: RuntimeAnswer, env?: RuntimeEnv): Promise<RuntimeResult>
+  answerSuggestion(
+    id: string,
+    answer: SuggestionResponse,
+    env?: RuntimeEnv,
+  ): Promise<RuntimeResult>
   /** Releases any approval ticket, then cancels the program. */
-  cancel(): Promise<ToolResult>
+  cancel(env?: RuntimeEnv): Promise<ToolResult>
   /** Where the user must approve, or `null` when no approval is pending. */
-  getPendingApproval(): ApprovalPrompt | null
+  getPendingApproval(env?: RuntimeEnv): ApprovalPrompt | null
+  /** Whether a `needs_elicitation` result is waiting for the client's answer. */
+  hasPendingElicitation(env?: RuntimeEnv): boolean
+  /** Acts on the client's answer to the pending elicitation. */
+  resolveElicitation(
+    outcome: ElicitationOutcome,
+    env?: RuntimeEnv,
+  ): Promise<RuntimeResult>
 }
 
 export interface ApprovalOptions {
@@ -124,6 +159,9 @@ function approvalPromptCopy(ticket: ApprovalTicket): string {
     ? `A 6-digit code was sent to the user through ${ticket.channel}. Ask the user for it, then call \`respond\` with { "type": "approval", "code": "<code>" }. Never guess it.`
     : `The user must approve on their phone (${ticket.channel}). Tell them, then call \`respond\` with { "type": "approval" } to check.`
 }
+
+/** Shown where an elicitation is pending: the user answers in the client. */
+const ELICITATION_CHANNEL = 'the MCP client'
 
 function approvalRequiredMessage(channel: string): string {
   return `This action needs the user's approval through ${channel}; answer with { "type": "approval" }.`
@@ -215,6 +253,8 @@ export function createGuardedRuntime(
   const inlineWaitMs = clampWaitMs(options?.approval?.inlineWaitMs)
   const now = options?.approval?.now ?? Date.now
   let pendingApproval: PendingApproval | null = null
+  // The interaction a `needs_elicitation` result asked the client about.
+  let pendingElicitation: ElicitableInteraction | null = null
   let failedResumes = 0
   // Invalid-answer counters per suggestion id, separate from `respond`'s.
   const failedSuggestions = new Map<string, number>()
@@ -254,13 +294,17 @@ export function createGuardedRuntime(
    * Project a run result. An interaction with `approval` is never handed to
    * the agent: it is routed to a human channel, or the program is cancelled.
    */
-  const handleRunResult = async (result: RunResult): Promise<ToolResult> => {
+  const handleRunResult = async (
+    result: RunResult,
+    env: RuntimeEnv | undefined,
+  ): Promise<RuntimeResult> => {
     const interaction = result.interaction
     const requirement = approvalOf(interaction)
     if (interaction === null || requirement === undefined) {
       return toToolResult(result, { executedFrom: executedBaseline })
     }
     releasePending()
+    pendingElicitation = null
     if (requirement.secret === true) {
       await cancelProgram()
       return failedResult('approval_unavailable', SECRET_QUESTION_MESSAGE)
@@ -306,15 +350,67 @@ export function createGuardedRuntime(
         ticket,
       }
       if (ticket.method === 'push') {
-        return checkPending({ waitMs: inlineWaitMs }, true)
+        return checkPending({ waitMs: inlineWaitMs }, true, env)
       }
       return {
         status: 'waiting_for_approval',
         approval: promptFor(pendingApproval),
       }
     }
+    // The weakest channel, last: only when the client declared it and the
+    // requirement accepts it.
+    if (
+      env?.elicitation === true &&
+      compareAssurance('client_elicitation', requirement.level) >= 0 &&
+      isElicitable(interaction)
+    ) {
+      pendingElicitation = interaction
+      return {
+        status: 'needs_elicitation',
+        form: toElicitationForm(interaction),
+      }
+    }
     await cancelProgram()
     return failedResult('approval_unavailable', NO_CHANNEL_MESSAGE)
+  }
+
+  /** Resumes a confirmation the human approved; fails closed on errors. */
+  const resumeApproved = async (
+    env: RuntimeEnv | undefined,
+  ): Promise<RuntimeResult> => {
+    let result: RunResult
+    try {
+      result = await client.resumePending({
+        type: 'confirmation',
+        confirmed: true,
+      })
+    } catch (error) {
+      await cancelProgram()
+      return coreErrorResult(error)
+    }
+    failedResumes = 0
+    if (result.status === 'error' && resumeLeftCoreStuck(result)) {
+      // Never leave the core paused with no ticket behind it.
+      await cancelProgram()
+      return failedResult('interaction_aborted', RESUME_FAILED_MESSAGE)
+    }
+    return handleRunResult(result, env)
+  }
+
+  /** Resumes a confirmation the human denied, and ends the program. */
+  const resumeDenied = async (): Promise<ToolResult> => {
+    try {
+      const result = await client.resumePending({
+        type: 'confirmation',
+        confirmed: false,
+      })
+      // A denial ends the program: never let it run on or pause again.
+      if (result.status === 'awaiting_interaction') await cancelProgram()
+    } catch {
+      await cancelProgram()
+    }
+    failedResumes = 0
+    return failedResult('approval_denied', DENIED_MESSAGE)
   }
 
   /**
@@ -324,7 +420,8 @@ export function createGuardedRuntime(
   const checkPending = async (
     input: { code?: string; waitMs?: number },
     inline: boolean,
-  ): Promise<ToolResult> => {
+    env: RuntimeEnv | undefined,
+  ): Promise<RuntimeResult> => {
     const held = pendingApproval
     if (held === null) {
       return blockedResult(
@@ -359,38 +456,11 @@ export function createGuardedRuntime(
           await cancelProgram()
           return failedResult('approval_unavailable', NO_CHANNEL_MESSAGE)
         }
-        let result: RunResult
-        try {
-          result = await client.resumePending({
-            type: 'confirmation',
-            confirmed: true,
-          })
-        } catch (error) {
-          await cancelProgram()
-          return coreErrorResult(error)
-        }
-        failedResumes = 0
-        if (result.status === 'error' && resumeLeftCoreStuck(result)) {
-          // Never leave the core paused with no ticket behind it.
-          await cancelProgram()
-          return failedResult('interaction_aborted', RESUME_FAILED_MESSAGE)
-        }
-        return handleRunResult(result)
+        return resumeApproved(env)
       }
       case 'denied': {
         releasePending()
-        try {
-          const result = await client.resumePending({
-            type: 'confirmation',
-            confirmed: false,
-          })
-          // A denial ends the program: never let it run on or pause again.
-          if (result.status === 'awaiting_interaction') await cancelProgram()
-        } catch {
-          await cancelProgram()
-        }
-        failedResumes = 0
-        return failedResult('approval_denied', DENIED_MESSAGE)
+        return resumeDenied()
       }
       case 'expired': {
         releasePending()
@@ -429,20 +499,101 @@ export function createGuardedRuntime(
     }
   }
 
-  /** Returns a blocked result while an approval ticket is held. */
-  const approvalGuard = (message: string): ToolResult | null =>
-    pendingApproval === null
+  /** Returns a blocked result while an approval is pending. */
+  const approvalGuard = (message: string): ToolResult | null => {
+    const interactionType =
+      pendingApproval?.interactionType ?? pendingElicitation?.type
+    return interactionType === undefined
       ? null
       : {
           status: 'blocked',
-          error: {
-            code: 'interaction_pending',
-            message,
-            interactionType: pendingApproval.interactionType,
-          },
+          error: { code: 'interaction_pending', message, interactionType },
         }
+  }
 
-  const runDsl = async (dsl: string): Promise<ToolResult> => {
+  /** Ends the program behind the pending elicitation. */
+  const abandonElicitation = async (
+    result: ToolResult,
+  ): Promise<ToolResult> => {
+    pendingElicitation = null
+    await cancelProgram()
+    failedResumes = 0
+    return result
+  }
+
+  /** An unusable answer to an elicited question: ask again, within budget. */
+  const reaskQuestion = async (
+    interaction: ElicitableInteraction,
+  ): Promise<RuntimeResult> => {
+    failedResumes += 1
+    if (failedResumes > maxFailedResumes) {
+      return abandonElicitation(
+        failedResult('interaction_aborted', ABORT_MESSAGE),
+      )
+    }
+    return { status: 'needs_elicitation', form: toElicitationForm(interaction) }
+  }
+
+  const resolveElicitation = async (
+    outcome: ElicitationOutcome,
+    env?: RuntimeEnv,
+  ): Promise<RuntimeResult> => {
+    const held = pendingElicitation
+    if (held === null) {
+      return blockedResult(
+        'no_pending_approval',
+        NO_PENDING_APPROVAL_MESSAGE,
+        null,
+      )
+    }
+    let pending: UserInteraction | null
+    try {
+      pending = client.getPendingInteraction()
+    } catch (error) {
+      return abandonElicitation(coreErrorResult(error))
+    }
+    if (pending?.id !== held.id) {
+      pendingElicitation = null
+      // Paused on an approval nothing was asked for: fail closed.
+      if (approvalOf(pending) !== undefined) await cancelProgram()
+      return blockedResult(
+        'no_pending_approval',
+        NO_PENDING_APPROVAL_MESSAGE,
+        null,
+      )
+    }
+    if (held.type === 'confirmation') {
+      pendingElicitation = null
+      return isApproval(outcome) ? resumeApproved(env) : resumeDenied()
+    }
+    if (outcome.action !== 'accept') {
+      return abandonElicitation(failedResult('approval_denied', DENIED_MESSAGE))
+    }
+    const answer = toQuestionAnswer(held, outcome)
+    if (answer === null) return reaskQuestion(held)
+    let result: RunResult
+    try {
+      result = await client.resumePending(answer)
+    } catch (error) {
+      return abandonElicitation(coreErrorResult(error))
+    }
+    const code = result.errors[0]?.code
+    if (result.status === 'error' && code === 'invalid_response') {
+      return reaskQuestion(held)
+    }
+    pendingElicitation = null
+    failedResumes = 0
+    if (result.status === 'error' && resumeLeftCoreStuck(result)) {
+      await cancelProgram()
+      return failedResult('interaction_aborted', RESUME_FAILED_MESSAGE)
+    }
+    return handleRunResult(result, env)
+  }
+
+  const runDsl = async (
+    dsl: string,
+    env?: RuntimeEnv,
+  ): Promise<RuntimeResult> => {
     const held = approvalGuard(RUN_DSL_BLOCKED_MESSAGE)
     if (held !== null) return held
     let pending: UserInteraction | null
@@ -478,10 +629,10 @@ export function createGuardedRuntime(
     failedResumes = 0
     // A new command drops every open suggestion, and their counters.
     failedSuggestions.clear()
-    return handleRunResult(result)
+    return handleRunResult(result, env)
   }
 
-  const check = async (dsl: string): Promise<ToolResult> => {
+  const check = async (dsl: string): Promise<RuntimeResult> => {
     const held = approvalGuard(CHECK_BLOCKED_MESSAGE)
     if (held !== null) return held
     let pending: UserInteraction | null
@@ -511,7 +662,10 @@ export function createGuardedRuntime(
     return { status: 'completed' }
   }
 
-  const respond = async (answer: RuntimeAnswer): Promise<ToolResult> => {
+  const respond = async (
+    answer: RuntimeAnswer,
+    env?: RuntimeEnv,
+  ): Promise<RuntimeResult> => {
     let pending: UserInteraction | null
     try {
       pending = client.getPendingInteraction()
@@ -525,18 +679,34 @@ export function createGuardedRuntime(
     ) {
       releasePending()
     }
+    if (pendingElicitation !== null && pending?.id !== pendingElicitation.id) {
+      pendingElicitation = null
+    }
     if (answer.type === 'approval') {
+      if (pendingElicitation !== null) {
+        // Checking an elicited approval asks the user again, if possible.
+        if (env?.elicitation === true) {
+          return {
+            status: 'needs_elicitation',
+            form: toElicitationForm(pendingElicitation),
+          }
+        }
+        return abandonElicitation(
+          failedResult('approval_unavailable', NO_CHANNEL_MESSAGE),
+        )
+      }
       const input = {
         ...(answer.code !== undefined ? { code: answer.code } : {}),
         waitMs: inlineWaitMs,
       }
-      return checkPending(input, false)
+      return checkPending(input, false, env)
     }
-    if (pendingApproval !== null) {
+    const channel = pendingApproval?.ticket.channel
+    if (channel !== undefined || pendingElicitation !== null) {
       // The agent cannot answer for the human: no budget, no core call.
       return failedResult(
         'approval_required',
-        approvalRequiredMessage(pendingApproval.ticket.channel),
+        approvalRequiredMessage(channel ?? ELICITATION_CHANNEL),
       )
     }
     if (pending === null) {
@@ -578,13 +748,14 @@ export function createGuardedRuntime(
       )
     }
     failedResumes = 0
-    return handleRunResult(result)
+    return handleRunResult(result, env)
   }
 
   const answerSuggestion = async (
     id: string,
     answer: SuggestionResponse,
-  ): Promise<ToolResult> => {
+    env?: RuntimeEnv,
+  ): Promise<RuntimeResult> => {
     const held = approvalGuard(ANSWER_SUGGESTION_BLOCKED_MESSAGE)
     if (held !== null) return held
     let pending: UserInteraction | null
@@ -633,11 +804,12 @@ export function createGuardedRuntime(
       return failedResult(code, message)
     }
     failedSuggestions.delete(id)
-    return handleRunResult(result)
+    return handleRunResult(result, env)
   }
 
   const cancel = async (): Promise<ToolResult> => {
     releasePending()
+    pendingElicitation = null
     failedResumes = 0
     try {
       const result = await client.cancel()
@@ -662,5 +834,7 @@ export function createGuardedRuntime(
     answerSuggestion,
     cancel,
     getPendingApproval,
+    hasPendingElicitation: () => pendingElicitation !== null,
+    resolveElicitation,
   }
 }

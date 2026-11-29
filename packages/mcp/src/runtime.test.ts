@@ -1627,3 +1627,422 @@ describe('approval', () => {
     expect(fake.resumePending).not.toHaveBeenCalled()
   })
 })
+
+describe('elicitation', () => {
+  const ELICIT = { elicitation: true }
+
+  const lowRequirement: ApprovalRequirement = {
+    level: 'client_elicitation',
+    subject: {
+      kind: 'actions',
+      actions: [
+        {
+          deviceId: 'light_bedroom',
+          deviceName: 'Bedroom Light',
+          deviceType: 'light',
+          room: 'bedroom',
+          owners: [],
+          operation: 'set_property',
+          name: 'power',
+          value: 'on',
+        },
+      ],
+    },
+  }
+
+  const lowConfirmation: UserInteraction = {
+    id: 'approval_low',
+    type: 'confirmation',
+    message: 'Set power on Bedroom Light (light in bedroom) to on?',
+    approval: lowRequirement,
+  }
+
+  const strongConfirmation: UserInteraction = {
+    ...lowConfirmation,
+    id: 'approval_strong',
+    approval: { ...lowRequirement, level: 'out_of_band_code' },
+  }
+
+  const numberQuestion: UserInteraction = {
+    id: 'ask_temperature',
+    type: 'number_input',
+    message: 'Target temperature?',
+    min: 10,
+    max: 30,
+    approval: {
+      level: 'client_elicitation',
+      subject: {
+        kind: 'question',
+        key: 'temperature',
+        type: 'number_input',
+        message: 'Target temperature?',
+        min: 10,
+        max: 30,
+      },
+    },
+  }
+
+  const confirmationForm = {
+    message: 'Set power to on on Bedroom Light (light in bedroom)',
+    requestedSchema: {
+      type: 'object',
+      properties: { approve: { type: 'boolean', title: 'Approve' } },
+      required: ['approve'],
+    },
+  }
+
+  function setup(
+    interaction: UserInteraction,
+    channels: HumanApprovalChannel[] = [],
+    maxFailedResumes?: number,
+  ) {
+    const fake = fakeClient(null)
+    fake.runDsl.mockImplementation(async () => {
+      fake.setPending(interaction)
+      return runResult({ status: 'awaiting_interaction', interaction })
+    })
+    fake.cancel.mockImplementation(async () => {
+      fake.setPending(null)
+      return runResult()
+    })
+    fake.resumePending.mockImplementation(async () => {
+      fake.setPending(null)
+      return runResult()
+    })
+    const runtime = createGuardedRuntime(fake.client, {
+      ...(maxFailedResumes !== undefined ? { maxFailedResumes } : {}),
+      approval: { channels },
+    })
+    return { fake, runtime }
+  }
+
+  function codeChannel(requestFails = false) {
+    const request = vi.fn(async (req: ApprovalRequest) => {
+      if (requestFails) throw new Error('unreachable')
+      return {
+        requestId: req.requestId,
+        channel: 'code',
+        method: 'code' as const,
+        expiresAt: Date.now() + 300_000,
+      }
+    })
+    const channel: HumanApprovalChannel = {
+      name: 'code',
+      level: 'out_of_band_code',
+      supports: () => true,
+      request,
+      check: async () => ({ status: 'pending' }),
+      release: () => {},
+    }
+    return { channel, request }
+  }
+
+  it('uses elicitation only when declared', async () => {
+    const without = setup(lowConfirmation)
+    expect(await without.runtime.runDsl('x')).toMatchObject({
+      status: 'failed',
+      error: { code: 'approval_unavailable' },
+    })
+    expect(without.fake.cancel).toHaveBeenCalledTimes(1)
+
+    const declared = setup(lowConfirmation)
+    expect(await declared.runtime.runDsl('x', ELICIT)).toStrictEqual({
+      status: 'needs_elicitation',
+      form: confirmationForm,
+    })
+    expect(declared.fake.cancel).not.toHaveBeenCalled()
+    expect(declared.fake.resumePending).not.toHaveBeenCalled()
+  })
+
+  it('never uses elicitation for stronger requirements', async () => {
+    const { runtime, fake } = setup(strongConfirmation)
+
+    expect(await runtime.runDsl('x', ELICIT)).toMatchObject({
+      status: 'failed',
+      error: { code: 'approval_unavailable' },
+    })
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('tries stronger channels before elicitation', async () => {
+    const working = codeChannel()
+    const first = setup(lowConfirmation, [working.channel])
+    expect(await first.runtime.runDsl('x', ELICIT)).toMatchObject({
+      status: 'waiting_for_approval',
+      approval: { channel: 'code' },
+    })
+
+    const failing = codeChannel(true)
+    const second = setup(lowConfirmation, [failing.channel])
+    expect(await second.runtime.runDsl('x', ELICIT)).toMatchObject({
+      status: 'needs_elicitation',
+    })
+    expect(failing.request).toHaveBeenCalledTimes(1)
+  })
+
+  it('accept approves, decline denies', async () => {
+    const approved = setup(lowConfirmation)
+    await approved.runtime.runDsl('x', ELICIT)
+    expect(
+      await approved.runtime.resolveElicitation({
+        action: 'accept',
+        content: { approve: true },
+      }),
+    ).toMatchObject({ status: 'completed' })
+    expect(approved.fake.resumePending).toHaveBeenCalledWith({
+      type: 'confirmation',
+      confirmed: true,
+    })
+
+    for (const outcome of [
+      { action: 'decline' as const },
+      { action: 'cancel' as const },
+      { action: 'accept' as const, content: { approve: false } },
+      { action: 'accept' as const, content: { approve: 'true' } },
+      { action: 'accept' as const },
+    ]) {
+      const denied = setup(lowConfirmation)
+      await denied.runtime.runDsl('x', ELICIT)
+      expect(await denied.runtime.resolveElicitation(outcome)).toStrictEqual(
+        failed('approval_denied', 'The user denied the action.'),
+      )
+      expect(denied.fake.resumePending).toHaveBeenCalledWith({
+        type: 'confirmation',
+        confirmed: false,
+      })
+      expect(denied.fake.resumePending).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('cancels a denied program that would pause again', async () => {
+    const { runtime, fake } = setup(lowConfirmation)
+    await runtime.runDsl('x', ELICIT)
+    fake.resumePending.mockResolvedValue(
+      runResult({
+        status: 'awaiting_interaction',
+        interaction: lowConfirmation,
+      }),
+    )
+
+    expect(
+      await runtime.resolveElicitation({ action: 'decline' }),
+    ).toMatchObject({ error: { code: 'approval_denied' } })
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('elicits again when the approved program pauses on another approval', async () => {
+    const { runtime, fake } = setup(lowConfirmation)
+    await runtime.runDsl('x', ELICIT)
+    const next: UserInteraction = { ...lowConfirmation, id: 'approval_next' }
+    fake.resumePending.mockImplementation(async () => {
+      fake.setPending(next)
+      return runResult({ status: 'awaiting_interaction', interaction: next })
+    })
+
+    expect(
+      await runtime.resolveElicitation(
+        { action: 'accept', content: { approve: true } },
+        ELICIT,
+      ),
+    ).toStrictEqual({ status: 'needs_elicitation', form: confirmationForm })
+  })
+
+  it('answers a question through elicitation', async () => {
+    const { runtime, fake } = setup(numberQuestion)
+    expect(await runtime.runDsl('x', ELICIT)).toMatchObject({
+      status: 'needs_elicitation',
+      form: { message: 'Target temperature?' },
+    })
+
+    expect(
+      await runtime.resolveElicitation({
+        action: 'accept',
+        content: { value: 42 },
+      }),
+    ).toMatchObject({ status: 'completed' })
+    expect(fake.resumePending).toHaveBeenCalledWith({
+      type: 'number_input',
+      value: 42,
+    })
+  })
+
+  it('answers text and choice questions with their own answer shape', async () => {
+    const text: UserInteraction = {
+      id: 'ask_name',
+      type: 'text_input',
+      message: 'Guest name?',
+      approval: {
+        level: 'client_elicitation',
+        subject: {
+          kind: 'question',
+          key: 'name',
+          type: 'text_input',
+          message: 'Guest name?',
+        },
+      },
+    }
+    const t = setup(text)
+    await t.runtime.runDsl('x', ELICIT)
+    await t.runtime.resolveElicitation({
+      action: 'accept',
+      content: { value: 'Sam' },
+    })
+    expect(t.fake.resumePending).toHaveBeenCalledWith({
+      type: 'text_input',
+      text: 'Sam',
+    })
+
+    const choice: UserInteraction = {
+      id: 'ask_scene',
+      type: 'choice',
+      message: 'Scene?',
+      options: [{ value: 'movie', label: 'Movie' }],
+      approval: {
+        level: 'client_elicitation',
+        subject: {
+          kind: 'question',
+          key: 'scene',
+          type: 'choice',
+          message: 'Scene?',
+          options: [{ value: 'movie', label: 'Movie' }],
+        },
+      },
+    }
+    const c = setup(choice)
+    await c.runtime.runDsl('x', ELICIT)
+    await c.runtime.resolveElicitation({
+      action: 'accept',
+      content: { value: 'movie' },
+    })
+    expect(c.fake.resumePending).toHaveBeenCalledWith({
+      type: 'choice',
+      value: 'movie',
+    })
+  })
+
+  it('spends the budget on invalid answers, then aborts', async () => {
+    const { runtime, fake } = setup(numberQuestion, [], 1)
+    await runtime.runDsl('x', ELICIT)
+
+    // Wrong shape: never reaches the core.
+    expect(
+      await runtime.resolveElicitation({
+        action: 'accept',
+        content: { value: '42' },
+      }),
+    ).toMatchObject({ status: 'needs_elicitation' })
+    expect(fake.resumePending).not.toHaveBeenCalled()
+
+    // Refused by the core: the budget is spent.
+    fake.resumePending.mockResolvedValue(
+      errorResult('invalid_response', 'Out of range'),
+    )
+    expect(
+      await runtime.resolveElicitation({
+        action: 'accept',
+        content: { value: 99 },
+      }),
+    ).toStrictEqual(
+      failed(
+        'interaction_aborted',
+        'Too many invalid answers; the pending interaction was cancelled. Ask the user again from the start.',
+      ),
+    )
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+    expect(
+      await runtime.resolveElicitation({ action: 'accept', content: {} }),
+    ).toMatchObject({
+      status: 'blocked',
+      error: { code: 'no_pending_approval' },
+    })
+  })
+
+  it('cancels a declined question', async () => {
+    const { runtime, fake } = setup(numberQuestion)
+    await runtime.runDsl('x', ELICIT)
+
+    expect(
+      await runtime.resolveElicitation({ action: 'cancel' }),
+    ).toStrictEqual(failed('approval_denied', 'The user denied the action.'))
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+    expect(fake.resumePending).not.toHaveBeenCalled()
+  })
+
+  it('still blocks secret questions', async () => {
+    const secret: UserInteraction = {
+      ...numberQuestion,
+      approval: { ...numberQuestion.approval!, secret: true },
+    } as UserInteraction
+    const { runtime, fake } = setup(secret)
+
+    expect(await runtime.runDsl('x', ELICIT)).toMatchObject({
+      error: { code: 'approval_unavailable' },
+    })
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the agent out while an elicitation is pending', async () => {
+    const { runtime, fake } = setup(lowConfirmation)
+    await runtime.runDsl('x', ELICIT)
+
+    expect(
+      await runtime.respond({ type: 'confirmation', confirmed: true }, ELICIT),
+    ).toMatchObject({ status: 'failed', error: { code: 'approval_required' } })
+    expect(await runtime.runDsl('y', ELICIT)).toMatchObject({
+      status: 'blocked',
+      error: { code: 'interaction_pending' },
+    })
+    expect(fake.resumePending).not.toHaveBeenCalled()
+    // Checking the approval asks the user again.
+    expect(await runtime.respond({ type: 'approval' }, ELICIT)).toStrictEqual({
+      status: 'needs_elicitation',
+      form: confirmationForm,
+    })
+  })
+
+  it('fails closed when the elicitation cannot be asked again', async () => {
+    const { runtime, fake } = setup(lowConfirmation)
+    await runtime.runDsl('x', ELICIT)
+
+    expect(await runtime.respond({ type: 'approval' })).toMatchObject({
+      status: 'failed',
+      error: { code: 'approval_unavailable' },
+    })
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+    expect(fake.resumePending).not.toHaveBeenCalled()
+  })
+
+  it('forgets the elicitation on cancel', async () => {
+    const { runtime, fake } = setup(lowConfirmation)
+    await runtime.runDsl('x', ELICIT)
+    await runtime.cancel()
+
+    expect(
+      await runtime.resolveElicitation({
+        action: 'accept',
+        content: { approve: true },
+      }),
+    ).toMatchObject({
+      status: 'blocked',
+      error: { code: 'no_pending_approval' },
+    })
+    expect(fake.resumePending).not.toHaveBeenCalled()
+  })
+
+  it('never resumes an interaction the core is no longer paused on', async () => {
+    const { runtime, fake } = setup(lowConfirmation)
+    await runtime.runDsl('x', ELICIT)
+    fake.setPending({ ...lowConfirmation, id: 'approval_other' })
+
+    expect(
+      await runtime.resolveElicitation({
+        action: 'accept',
+        content: { approve: true },
+      }),
+    ).toMatchObject({
+      status: 'blocked',
+      error: { code: 'no_pending_approval' },
+    })
+    expect(fake.resumePending).not.toHaveBeenCalled()
+  })
+})
