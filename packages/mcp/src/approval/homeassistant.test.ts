@@ -155,6 +155,15 @@ describe('createHomeAssistantChannel', () => {
     expect(channel.level).toBe('out_of_band_code')
   })
 
+  it('strips every trailing slash from the url', async () => {
+    const posts = stubFetch()
+    const channel = makeChannel({}, { url: `${HA_URL}///` })
+
+    await channel.request(actionsRequest([unlock(['alice'])]))
+
+    expect(posts[0]?.url).toBe(`${HA_URL}/api/services/notify/mobile_app_alice`)
+  })
+
   it("sends the subject and code to the owner's target", async () => {
     const posts = stubFetch()
     const channel = makeChannel()

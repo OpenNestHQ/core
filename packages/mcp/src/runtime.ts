@@ -447,8 +447,14 @@ export function createGuardedRuntime(
         type: 'confirmation',
         confirmed: false,
       })
-      // A denial ends the program: never let it run on or pause again.
-      if (result.status === 'awaiting_interaction') await cancelProgram()
+      // A denial ends the program: never let it run on or pause again, and
+      // never leave the core paused after a failed resume.
+      if (
+        result.status === 'awaiting_interaction' ||
+        (result.status === 'error' && resumeLeftCoreStuck(result))
+      ) {
+        await cancelProgram()
+      }
     } catch {
       await cancelProgram()
     }

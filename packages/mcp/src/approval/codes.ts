@@ -31,7 +31,8 @@ export class CodeBook {
   verify(requestId: string, code: string): 'approved' | 'invalid' | 'expired' {
     const entry = this.entries.get(requestId)
     if (!entry) return 'invalid'
-    if (this.now() >= entry.expiresAt) return 'expired'
+    // Fail closed: an expiry that is not a number (NaN TTL) counts as past.
+    if (!(this.now() < entry.expiresAt)) return 'expired'
     if (!timingSafeEqual(entry.hash, hashCode(requestId, code))) {
       return 'invalid'
     }

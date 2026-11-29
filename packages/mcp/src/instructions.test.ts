@@ -72,6 +72,9 @@ describe('buildInstructions', () => {
     expect(text).toMatch(/never required/i)
     expect(text).toMatch(/never answer one on the user's behalf/i)
     expect(text).toMatch(/next `run_dsl` drops all open suggestions/)
+    expect(text).toMatch(
+      /answer_suggestion[^\n]*`waiting_for_approval`[^\n]*approval_denied/,
+    )
     expect(text).toMatch(/`run_dsl` and `answer_suggestion` are `blocked`/)
     expect(text).toMatch(
       /suggestion_unavailable[^\n]*not registered in this runtime/,

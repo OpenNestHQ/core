@@ -1,5 +1,21 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { CodeBook } from './codes.js'
+
+const forced = vi.hoisted(() => ({ code: undefined as number | undefined }))
+
+// Lets a test pick the code the book draws.
+vi.mock('node:crypto', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:crypto')>()
+  return {
+    ...actual,
+    randomInt: ((max: number) =>
+      forced.code ?? actual.randomInt(max)) as typeof actual.randomInt,
+  }
+})
+
+afterEach(() => {
+  forced.code = undefined
+})
 
 const TTL = 300_000
 
@@ -81,16 +97,38 @@ describe('CodeBook', () => {
     expect(book.verify('req-1', code)).toBe('invalid')
   })
 
-  it('stores no plain code', () => {
-    const book = new CodeBook({ now: () => 0 })
-    const code = book.issue('req-1', TTL)
+  it.each([undefined, 300_000, 0])(
+    'stores no plain code (drawn: %s)',
+    drawn => {
+      forced.code = drawn
+      const book = new CodeBook({ now: () => 0 })
+      const code = book.issue('req-1', TTL)
 
-    // Maps serialize as {}, so expand them to see what is really held.
-    const state = JSON.stringify(book, (_key, value: unknown) =>
-      value instanceof Map ? [...value] : value,
-    )
+      // Maps serialize as {}, so expand them to see what is really held. The
+      // expiry is a number the code may happen to equal (300000 here), so it
+      // is checked apart from the rest.
+      const expiries: unknown[] = []
+      const state = JSON.stringify(book, (key, value: unknown) => {
+        if (key === 'expiresAt') {
+          expiries.push(value)
+          return undefined
+        }
+        return value instanceof Map ? [...value] : value
+      })
 
-    expect(state).toContain('req-1')
-    expect(state).not.toContain(code)
-  })
+      expect(state).toContain('req-1')
+      expect(state).not.toContain(code)
+      expect(expiries).toEqual([TTL])
+    },
+  )
+
+  it.each([Number.NaN])(
+    'treats a code with a non-finite expiry as expired (ttl %s)',
+    ttl => {
+      const book = new CodeBook({ now: () => 1_000 })
+      const code = book.issue('req-1', ttl)
+
+      expect(book.verify('req-1', code)).toBe('expired')
+    },
+  )
 })

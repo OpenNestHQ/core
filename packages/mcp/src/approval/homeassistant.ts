@@ -97,7 +97,7 @@ export function createHomeAssistantChannel(options: {
   sendTimeoutMs?: number
 }): HumanApprovalChannel {
   const { token, config } = options
-  const url = options.url.replace(/\/$/, '')
+  const url = options.url.replace(/\/+$/, '')
   const now = options.now ?? Date.now
   const sendTimeoutMs = options.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS
   const codes = new CodeBook({ now })

@@ -95,6 +95,7 @@ export const ELICITATION_INPUT_KEY = 'opennest_approval'
 /** How long a 2025-era client may take to answer an elicitation, in ms. */
 export const ELICITATION_TIMEOUT_MS = 300_000
 
+const NO_PENDING_APPROVAL_MESSAGE = 'No approval is pending.'
 const ELICITATION_LOST_MESSAGE =
   "This action needs the user's approval, and the MCP client can no longer be asked. The program was cancelled."
 
@@ -222,14 +223,25 @@ function createElicitingTool(
     return enqueue(async () => {
       let result: RuntimeResult
       const held = expected
-      if (
+      const isRetry =
         response.kind === 'elicit' &&
         held !== null &&
         held.tool === tool &&
         typeof state === 'string' &&
-        state === held.state &&
-        runtime.hasPendingElicitation()
-      ) {
+        state === held.state
+      if (isRetry && !runtime.hasPendingElicitation()) {
+        // The retry of a call whose elicitation is gone (cancelled meanwhile):
+        // never re-run the tool with the user's answer attached.
+        expected = null
+        return toMcpResult({
+          status: 'blocked',
+          error: {
+            code: 'no_pending_approval',
+            message: NO_PENDING_APPROVAL_MESSAGE,
+          },
+        })
+      }
+      if (isRetry) {
         // The retry of the call that asked: answer it, do not re-run it.
         expected = null
         result = await runtime.resolveElicitation(
@@ -312,8 +324,7 @@ export function createOpenNestServer(
     'answer_suggestion',
     {
       title: 'Answer a suggestion',
-      description:
-        "Answer an optional follow-up `suggestions[]` entry of a completed result, with the user's own answer. The `type` must match the suggestion.",
+      description: `Answer an optional follow-up \`suggestions[]\` entry of a completed result, with the user's own answer. The \`type\` must match the suggestion. ${PUSH_WAIT_NOTE}`,
       inputSchema: answerSuggestionInputSchema,
       annotations: { destructiveHint: true, openWorldHint: true },
     },

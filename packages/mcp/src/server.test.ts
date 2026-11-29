@@ -135,6 +135,11 @@ describe('createOpenNestServer', () => {
     expect(byName.get_session.annotations.readOnlyHint).toBe(true)
     expect(byName.cancel.annotations.idempotentHint).toBe(true)
     expect(byName.run_dsl.annotations.destructiveHint).toBe(true)
+    for (const name of ['run_dsl', 'respond', 'answer_suggestion']) {
+      expect(byName[name].description).toContain(
+        'A push approval may wait up to ~20 s inline',
+      )
+    }
     await c.close()
   })
 
@@ -614,6 +619,34 @@ describe('elicitation', () => {
       expect(answers).toEqual([{ type: 'confirmation', confirmed: false }])
       expect(retry.result.structuredContent).toMatchObject({
         error: { code: 'approval_denied' },
+      })
+      await c.close()
+    })
+
+    it('does not re-run the tool when the retry finds nothing pending', async () => {
+      const { client, answers, runs } = pausingClient()
+      const c = await connectModern({ client, devices: DEVICES })
+
+      const first = await c.call(RUN, { elicitation: {} })
+      await c.call({ name: 'cancel', arguments: {} }, {})
+      const retry = await c.call(
+        {
+          ...RUN,
+          inputResponses: {
+            opennest_approval: { action: 'accept', content: { approve: true } },
+          },
+          ...(first.result.requestState !== undefined
+            ? { requestState: first.result.requestState }
+            : {}),
+        },
+        { elicitation: {} },
+      )
+
+      expect(answers).toEqual([])
+      expect(runs()).toBe(1)
+      expect(retry.result.structuredContent).toMatchObject({
+        status: 'blocked',
+        error: { code: 'no_pending_approval' },
       })
       await c.close()
     })

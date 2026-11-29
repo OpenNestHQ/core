@@ -1684,6 +1684,53 @@ describe('approval', () => {
     expect(fake.cancel).toHaveBeenCalledTimes(1)
   })
 
+  it('cancels when the denial resume fails while the core is still paused', async () => {
+    const a = fakeChannel({ checks: [{ status: 'denied' }] })
+    const { runtime, fake } = setup([a.channel])
+    seen(await runtime.runDsl('$lock.locked = false'))
+    // The core refused the answer and stays paused on the approval.
+    fake.resumePending.mockImplementation(async () =>
+      errorResult('execution_failed', 'resume failed'),
+    )
+
+    const result = seen(
+      await runtime.respond({ type: 'approval', code: '123456' }),
+    )
+
+    expect(result).toStrictEqual(
+      failed('approval_denied', 'The user denied the action.'),
+    )
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels when the denial resume is refused with a retryable code', async () => {
+    const a = fakeChannel({ checks: [{ status: 'denied' }] })
+    const { runtime, fake } = setup([a.channel])
+    seen(await runtime.runDsl('$lock.locked = false'))
+    fake.resumePending.mockImplementation(async () => {
+      fake.setPending(null)
+      return errorResult('interaction_id_mismatch', 'stale')
+    })
+
+    seen(await runtime.respond({ type: 'approval', code: '123456' }))
+
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not cancel after a denial resume that ends in a plain error', async () => {
+    const a = fakeChannel({ checks: [{ status: 'denied' }] })
+    const { runtime, fake } = setup([a.channel])
+    seen(await runtime.runDsl('$lock.locked = false'))
+    fake.resumePending.mockImplementation(async () => {
+      fake.setPending(null)
+      return errorResult('execution_failed', 'done')
+    })
+
+    seen(await runtime.respond({ type: 'approval', code: '123456' }))
+
+    expect(fake.cancel).not.toHaveBeenCalled()
+  })
+
   it('does not cancel after a terminal denial resume', async () => {
     const a = fakeChannel({ checks: [{ status: 'denied' }] })
     const { runtime, fake } = setup([a.channel])
