@@ -7,6 +7,9 @@ import { renderSubject } from './render.js'
 /** Longest a code may stay valid, whatever the inventory asks for. */
 const MAX_CODE_TTL_SECONDS = 3600
 
+/** Longest a send may take: a hanging server must not stall the caller. */
+const DEFAULT_SEND_TIMEOUT_MS = 10_000
+
 const NAME = 'Home Assistant'
 const TITLE = 'OpenNest approval'
 
@@ -19,10 +22,12 @@ export function createHomeAssistantChannel(options: {
   token: string
   config: HomeAssistantApprovalConfig
   now?: () => number
+  sendTimeoutMs?: number
 }): HumanApprovalChannel {
   const { token, config } = options
   const url = options.url.replace(/\/$/, '')
   const now = options.now ?? Date.now
+  const sendTimeoutMs = options.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS
   const codes = new CodeBook({ now })
   const ttlSeconds = Math.min(config.codeTtlSeconds, MAX_CODE_TTL_SECONDS)
 
@@ -38,11 +43,15 @@ export function createHomeAssistantChannel(options: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ title: TITLE, message }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(sendTimeoutMs),
       })
     } catch {
       // The cause is dropped: it could quote the request, and so the code.
       throw new Error(`Home Assistant could not be reached for ${service}`)
     }
+    // The body is never read; failing to discard it changes nothing.
+    await response.body?.cancel().catch(() => {})
     if (!response.ok) {
       throw new Error(
         `Home Assistant answered ${response.status} for ${service}`,
@@ -62,15 +71,19 @@ export function createHomeAssistantChannel(options: {
       if (targets.length === 0) {
         throw new Error('No Home Assistant notify target for this approval')
       }
+      const subject = renderSubject(requirement.subject)
       const expiresAt = now() + ttlSeconds * 1000
       const code = codes.issue(requestId, ttlSeconds * 1000)
       const minutes = Math.ceil(ttlSeconds / 60)
-      try {
-        const message = `${renderSubject(requirement.subject)}\nCode: ${code} (expires in ${minutes} min)`
-        await Promise.all(targets.map(target => notify(target, message)))
-      } catch (error) {
+      const message = `${subject}\nCode: ${code} (expires in ${minutes} min)`
+      const sends = await Promise.allSettled(
+        targets.map(target => notify(target, message)),
+      )
+      // One delivery is enough: the code is of use to whoever received it.
+      const failures = sends.filter(send => send.status === 'rejected')
+      if (failures.length === sends.length) {
         codes.release(requestId)
-        throw error
+        throw failures[0]?.reason
       }
       return { requestId, channel: NAME, method: 'code', expiresAt }
     },
