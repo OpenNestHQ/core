@@ -2238,6 +2238,142 @@ describe('HADriver', () => {
       expect(calls).toHaveLength(1)
     })
 
+    for (const key of [
+      'entity_id',
+      'device_id',
+      'area_id',
+      'floor_id',
+      'label_id',
+    ]) {
+      it(`should reject a call argument named "${key}" (HA target key)`, async () => {
+        fetchSentinel()
+
+        const driver = await initDriver()
+        await expect(
+          driver.executeAction(
+            'd1',
+            'open',
+            { [key]: 'cover.garage_door' },
+            {
+              actions: {
+                open: {
+                  service: 'cover.open_cover',
+                  target: { entity_id: 'cover.living_room_blind' },
+                },
+              },
+            },
+          ),
+        ).rejects.toThrow(
+          new RegExp(
+            `Invalid argument "${key}" for HA action "open" on device "d1": .*target`,
+          ),
+        )
+      })
+    }
+
+    for (const [label, target] of [
+      ['object', { entity_id: 'cover.garage_door' }],
+      ['string', 'cover.garage_door'],
+    ] as const) {
+      it(`should reject a call argument named "target" (${label}) on a service action without parameters`, async () => {
+        fetchSentinel()
+
+        const driver = await initDriver()
+        await expect(
+          driver.executeAction(
+            'd1',
+            'open',
+            { target },
+            {
+              actions: {
+                open: {
+                  service: 'cover.open_cover',
+                  target: { entity_id: 'cover.living_room_blind' },
+                },
+              },
+            },
+          ),
+        ).rejects.toThrow(
+          /Invalid argument "target" for HA action "open" on device "d1": .*target/,
+        )
+        expect(fetch).not.toHaveBeenCalled()
+      })
+    }
+
+    it('should keep the configured target when data repeats a target key', async () => {
+      const calls: { body: string }[] = []
+      mockFetch((_url, init) => {
+        calls.push({ body: init?.body?.toString() ?? '' })
+        return jsonResponse([])
+      })
+
+      const driver = await initDriver()
+      await driver.executeAction(
+        'd1',
+        'open',
+        {},
+        {
+          actions: {
+            open: {
+              service: 'cover.open_cover',
+              target: { entity_id: 'cover.living_room_blind' },
+              data: { entity_id: 'cover.garage_door' },
+            },
+          },
+        },
+      )
+
+      expect(JSON.parse(calls[0]!.body).entity_id).toBe(
+        'cover.living_room_blind',
+      )
+    })
+
+    it('should reject an undeclared argument when parameters are declared', async () => {
+      fetchSentinel()
+
+      const driver = await initDriver()
+      await expect(
+        driver.executeAction(
+          'd1',
+          'announce',
+          { message: 'hi', volume: 1 },
+          {
+            actions: {
+              announce: {
+                service: 'tts.speak',
+                parameters: [{ name: 'message', type: 'string' }],
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow(
+        /Unknown argument "volume" for HA action "announce" on device "d1": declared parameters are "message"/,
+      )
+    })
+
+    it('should reject an undeclared argument of a script action with declared parameters', async () => {
+      fetchSentinel()
+
+      const driver = await initDriver()
+      await expect(
+        driver.executeAction(
+          'd1',
+          'boost',
+          { minutes: 5, extra: 'x' },
+          {
+            actions: {
+              boost: {
+                kind: 'script',
+                script: 'script.boost',
+                fields: { minutes: '$minutes' },
+                parameters: [{ name: 'minutes', type: 'number' }],
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow(/Unknown argument "extra"/)
+    })
+
     it('should validate args of legacy flat service actions too', async () => {
       fetchSentinel()
 

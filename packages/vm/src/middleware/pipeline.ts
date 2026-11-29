@@ -1,6 +1,11 @@
 import { Cause, Effect, Exit, Option } from 'effect'
 import type { Device, Session } from '../types.js'
-import type { Middleware, PlannedAction, PipelineOutcome } from './types.js'
+import type {
+  Middleware,
+  MiddlewareContext,
+  PlannedAction,
+  PipelineOutcome,
+} from './types.js'
 import { BlockSignal, SkipSignal, PauseSignal, ExpandSignal } from './types.js'
 import type { VMEventBus } from '../trace/event-bus.js'
 import { MiddlewareError } from '../effect/errors.js'
@@ -9,6 +14,7 @@ import { runPromiseRethrowingOriginal } from '../effect/run.js'
 export interface PipelineEnvironment {
   session: Session
   devices: Device[]
+  batch?: readonly PlannedAction[]
 }
 
 type PipelineEffect = Effect.Effect<PipelineOutcome, MiddlewareError>
@@ -51,7 +57,12 @@ function evaluateAt(
 
     const middleware = middlewares[index]!
     const name = getMiddlewareName(middleware)
-    const ctx = { action, session: env.session, devices: env.devices }
+    const ctx: MiddlewareContext = {
+      action,
+      session: env.session,
+      devices: env.devices,
+      ...(env.batch ? { batch: env.batch } : {}),
+    }
 
     eventBus?.emit({
       kind: 'middleware:begin',

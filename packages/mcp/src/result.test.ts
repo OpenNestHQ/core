@@ -114,6 +114,20 @@ const allInteractions: UserInteraction[] = [
 ]
 
 describe('toInteractionPrompt', () => {
+  it('never projects an interaction that requires a human approval', () => {
+    expect(
+      toInteractionPrompt({
+        id: 'approval_1',
+        type: 'confirmation',
+        message: 'Unlock Front door?',
+        approval: {
+          level: 'out_of_band_code',
+          subject: { kind: 'actions', actions: [] },
+        },
+      }),
+    ).toBeNull()
+  })
+
   it('maps device_selection devices to choices with preserved ids', () => {
     const prompt = toInteractionPrompt(deviceSelectionInteraction)
 

@@ -51,9 +51,11 @@
     "@opennest/devices": "workspace:^",
     "@opennest/sdk": "workspace:^",
     "@opennest/vm": "workspace:^",
+    "js-yaml": "^4.1.0",
     "zod": "^4.6.2"
   },
   "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
     "@types/node": "^26.5.1",
     "typescript": "^6.0.3",
     "vitest": "^4.1.10"

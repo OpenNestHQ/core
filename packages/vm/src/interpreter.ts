@@ -820,7 +820,11 @@ function approveActions(
   return Effect.gen(function* () {
     const { eventBus } = env
     resetPendingTargets(env.session)
-    const pipelineEnv = { session: env.session, devices: env.devices }
+    const pipelineEnv = {
+      session: env.session,
+      devices: env.devices,
+      batch: [...actions],
+    }
     const approved: PlannedAction[] = []
 
     for (const action of actions) {

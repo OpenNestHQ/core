@@ -63,6 +63,20 @@ export type {
   ActionParameterResponse,
 } from './interactions/types.js'
 
+export {
+  ASSURANCE_LEVELS,
+  isAssuranceLevel,
+  compareAssurance,
+  strongestLevel,
+  toSubjectAction,
+} from './interactions/approval.js'
+export type {
+  AssuranceLevel,
+  ApprovalSubjectAction,
+  ApprovalSubject,
+  ApprovalRequirement,
+} from './interactions/approval.js'
+
 export { InteractionError } from './interactions/errors.js'
 export { createAsk, isAskContext } from './interactions/ask.js'
 export type {
@@ -94,6 +108,8 @@ export { noopMiddleware } from './middleware/noop.js'
 export { block, skip, pause } from './middleware/outcomes.js'
 export { createConfirmationMiddleware } from './middleware/confirmation.js'
 export type { ConfirmationMiddlewareConfig } from './middleware/confirmation.js'
+export { createApprovalMiddleware } from './middleware/approval.js'
+export type { ApprovalMiddlewareConfig } from './middleware/approval.js'
 export {
   BlockSignal,
   SkipSignal,

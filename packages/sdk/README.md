@@ -288,7 +288,7 @@ when a new run starts and by `cancel()`.
 | `toRunResult`                                                              | function | `VMResult` → `RunResult` projection                              |
 | `RunResult`, `ExecutedStatementSummary`, `SuggestionSummary`, `DeviceSummary` | types | Result types                                                     |
 | `ParseError`                                                               | class    | Thrown by `parse` / `runDsl`                                     |
-| `createAsk`, `createConfirmationMiddleware`, `defineSuggestion`, `DefaultVMEventBus` | values | Re-exported from `@opennest/vm`                                  |
+| `createApprovalMiddleware`, `createAsk`, `createConfirmationMiddleware`, `defineSuggestion`, `DefaultVMEventBus` | values | Re-exported from `@opennest/vm` (see its [Human approval](../vm/README.md#human-approval) section) |
 | `Device`, `Session`, `VMResult`, `VMError`, `VMStatus`, `UserInteraction`, `UserResponse`, `DeviceSelectionInteraction`, `Middleware`, `VMEventBus`, `VMEvent`, `ExecutedStatement`, `StateChange`, `PlannedAction`, `AskQuestion`, `AskScope`, `AskAnswer`, `AskFn`, `SuggestionQuestion`, `SuggestionAnswer`, `SuggestionApply`, `SuggestionDefinition`, `SuggestionResponse`, `JsonValue` | types | Re-exported from `@opennest/vm`                                  |
 | `Program`, `ParseErrorInfo`, `PromptOptions`                               | types    | Re-exported from `@opennest/lang-core`                           |
 | `DeviceRegistry`, `PromptDefinitions`                                      | types    | Re-exported from `@opennest/devices`                             |

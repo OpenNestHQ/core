@@ -1,4 +1,5 @@
 import type { Session } from '../types.js'
+import type { ApprovalRequirement } from './approval.js'
 
 // ──── Interaction discriminated union ────
 
@@ -20,6 +21,7 @@ export interface ConfirmationInteraction {
   id: string
   type: 'confirmation'
   message: string
+  approval?: ApprovalRequirement
 }
 
 export interface TextInputInteraction {
@@ -27,6 +29,7 @@ export interface TextInputInteraction {
   type: 'text_input'
   message: string
   placeholder?: string
+  approval?: ApprovalRequirement
 }
 
 export interface NumberInputInteraction {
@@ -35,6 +38,7 @@ export interface NumberInputInteraction {
   message: string
   min?: number
   max?: number
+  approval?: ApprovalRequirement
 }
 
 export interface ChoiceInteraction {
@@ -42,6 +46,7 @@ export interface ChoiceInteraction {
   type: 'choice'
   message: string
   options: { value: string; label: string }[]
+  approval?: ApprovalRequirement
 }
 
 export interface MissingParameter {

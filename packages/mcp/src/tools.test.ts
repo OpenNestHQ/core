@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { MockDriver } from '@opennest/devices'
 import { OpenNestClient, createAsk, defineSuggestion } from '@opennest/sdk'
-import { createConfirmationMiddleware } from '@opennest/vm'
+import {
+  createApprovalMiddleware,
+  createConfirmationMiddleware,
+} from '@opennest/vm'
 import type { Device, Middleware } from '@opennest/vm'
+import type { HumanApprovalChannel } from './approval/channel.js'
 import { createGuardedRuntime } from './runtime.js'
 import {
   answerSuggestionTool,
@@ -247,6 +251,7 @@ describe('tool handlers', () => {
         },
       } as unknown as ToolDeps['client'],
     }
+    broken.runtime = createGuardedRuntime(broken.client)
     expect(await cancelTool(broken)).toEqual({
       status: 'failed',
       error: { code: 'core_error', message: 'boom' },
@@ -647,5 +652,143 @@ describe('suggestions', () => {
       status: 'failed',
       error: { code: 'suggestion_not_found' },
     })
+  })
+})
+
+describe('approval end to end', () => {
+  const CODE = '482913'
+
+  async function makeApprovalDeps() {
+    const driver = new MockDriver()
+    await driver.init({})
+    driver.seed('front_door', { locked: true })
+    const devices: Device[] = [
+      {
+        id: 'front_door',
+        type: 'lock',
+        room: 'entrance',
+        name: 'Front door',
+        driver,
+        driverConfig: {},
+      },
+    ]
+    const client = new OpenNestClient({
+      devices,
+      middleware: [
+        createApprovalMiddleware({
+          requireApproval: action =>
+            action.kind === 'set_property' ? 'out_of_band_code' : false,
+        }),
+      ],
+    })
+    const released: string[] = []
+    const channel: HumanApprovalChannel = {
+      name: 'fake',
+      level: 'out_of_band_code',
+      supports: () => true,
+      request: async request => ({
+        requestId: request.requestId,
+        channel: 'fake',
+        method: 'code',
+        expiresAt: Date.now() + 300_000,
+      }),
+      check: async (_ticket, { code }) => ({
+        status: code === CODE ? 'approved' : 'invalid',
+      }),
+      release: ticket => {
+        released.push(ticket.requestId)
+      },
+    }
+    const deps: ToolDeps = {
+      client,
+      runtime: createGuardedRuntime(client, {
+        approval: { channels: [channel] },
+      }),
+    }
+    const locked = () => driver.getProperty('front_door', 'locked')
+    return { deps, released, locked }
+  }
+
+  const unlock = { dsl: 'lock[entrance].locked = off' }
+
+  it('waits for the approval, then unlocks with the right code', async () => {
+    const { deps, released, locked } = await makeApprovalDeps()
+
+    const waiting = await runDslTool(deps, unlock)
+    expect(waiting).toMatchObject({
+      status: 'waiting_for_approval',
+      approval: { channel: 'fake', method: 'code' },
+    })
+    if (waiting.status !== 'waiting_for_approval') return
+    expect(await locked()).toBe(true)
+
+    const session = getSessionTool(deps)
+    if (session.status !== 'completed') throw new Error('expected completed')
+    expect(session.session?.pendingApproval).toStrictEqual(waiting.approval)
+    expect(session.session?.pendingInteraction).toBeNull()
+    expect(JSON.stringify([waiting, session])).not.toContain(CODE)
+
+    const done = await respondTool(deps, {
+      response: { type: 'approval', code: CODE },
+    })
+    expect(done.status).toBe('completed')
+    expect(JSON.stringify(done)).not.toContain(CODE)
+    expect(await locked()).toBe(false)
+    expect(released).toHaveLength(1)
+
+    const after = getSessionTool(deps)
+    if (after.status !== 'completed') throw new Error('expected completed')
+    expect(after.session).not.toHaveProperty('pendingApproval')
+    expect(after.session?.pendingInteraction).toBeNull()
+  })
+
+  it('refuses a plain confirmation from the agent', async () => {
+    const { deps, locked } = await makeApprovalDeps()
+    await runDslTool(deps, unlock)
+
+    const result = await respondTool(deps, {
+      response: { type: 'confirmation', confirmed: true },
+    })
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: { code: 'approval_required' },
+    })
+    expect(await locked()).toBe(true)
+  })
+
+  it('cancel while pending clears the approval and keeps the lock', async () => {
+    const { deps, released, locked } = await makeApprovalDeps()
+    await runDslTool(deps, unlock)
+
+    expect((await cancelTool(deps)).status).toBe('completed')
+
+    expect(released).toHaveLength(1)
+    const session = getSessionTool(deps)
+    if (session.status !== 'completed') throw new Error('expected completed')
+    expect(session.session).not.toHaveProperty('pendingApproval')
+    expect(session.session?.pendingInteraction).toBeNull()
+    expect(
+      await respondTool(deps, {
+        response: { type: 'approval', code: CODE },
+      }),
+    ).toMatchObject({
+      status: 'blocked',
+      error: { code: 'no_pending_approval' },
+    })
+    expect(await locked()).toBe(true)
+  })
+
+  it('shows no answerable interaction once the ticket expired', async () => {
+    const { deps } = await makeApprovalDeps()
+    await runDslTool(deps, unlock)
+    // The runtime no longer reports the ticket, the core is still paused.
+    deps.runtime.getPendingApproval = () => null
+
+    const session = getSessionTool(deps)
+
+    if (session.status !== 'completed') throw new Error('expected completed')
+    expect(session.session).not.toHaveProperty('pendingApproval')
+    expect(session.session?.pendingInteraction).toBeNull()
   })
 })
