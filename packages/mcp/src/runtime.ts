@@ -11,7 +11,12 @@ import type {
 import { compareAssurance } from '@opennest/vm'
 import type { ApprovalRequirement } from '@opennest/vm'
 import { toToolResult } from './result.js'
-import type { ApprovalPrompt, BlockedCode, ToolResult } from './result.js'
+import type {
+  ApprovalPrompt,
+  ApprovalReceipt,
+  BlockedCode,
+  ToolResult,
+} from './result.js'
 import type {
   ApprovalCheck,
   ApprovalRequest,
@@ -172,6 +177,11 @@ function approvalPromptCopy(ticket: ApprovalTicket): string {
 
 /** Shown where an elicitation is pending: the user answers in the client. */
 const ELICITATION_CHANNEL = 'the MCP client'
+const ELICITATION_RECEIPT: ApprovalReceipt = {
+  status: 'approved',
+  channel: 'MCP client',
+  method: 'elicitation',
+}
 
 function approvalRequiredMessage(channel: string): string {
   return `This action needs the user's approval through ${channel}; answer with { "type": "approval" }.`
@@ -417,8 +427,26 @@ export function createGuardedRuntime(
     return failedResult('approval_unavailable', NO_CHANNEL_MESSAGE)
   }
 
+  /**
+   * Projects the run resumed by a human approval: if it completes, the agent
+   * is told the user approved. A later approval resolved in the same call has
+   * already been reported, and is kept.
+   */
+  const handleApprovedRun = async (
+    result: RunResult,
+    receipt: ApprovalReceipt,
+    env: RuntimeEnv | undefined,
+  ): Promise<RuntimeResult> => {
+    const outcome = await handleRunResult(result, env)
+    if (outcome.status !== 'completed' || outcome.approval !== undefined) {
+      return outcome
+    }
+    return { ...outcome, approval: { ...receipt } }
+  }
+
   /** Resumes a confirmation the human approved; fails closed on errors. */
   const resumeApproved = async (
+    receipt: ApprovalReceipt,
     env: RuntimeEnv | undefined,
   ): Promise<RuntimeResult> => {
     let result: RunResult
@@ -437,7 +465,7 @@ export function createGuardedRuntime(
       await cancelProgram()
       return failedResult('interaction_aborted', RESUME_FAILED_MESSAGE)
     }
-    return handleRunResult(result, env)
+    return handleApprovedRun(result, receipt, env)
   }
 
   /** Resumes a confirmation the human denied, and ends the program. */
@@ -505,7 +533,8 @@ export function createGuardedRuntime(
           await cancelProgram()
           return failedResult('approval_unavailable', NO_CHANNEL_MESSAGE)
         }
-        return resumeApproved(env)
+        const { channel, method } = held.ticket
+        return resumeApproved({ status: 'approved', channel, method }, env)
       }
       case 'denied': {
         releasePending(false)
@@ -613,7 +642,9 @@ export function createGuardedRuntime(
     }
     if (held.type === 'confirmation') {
       pendingElicitation = null
-      return isApproval(outcome) ? resumeApproved(env) : resumeDenied()
+      return isApproval(outcome)
+        ? resumeApproved(ELICITATION_RECEIPT, env)
+        : resumeDenied()
     }
     if (outcome.action !== 'accept') {
       return abandonElicitation(failedResult('approval_denied', DENIED_MESSAGE))
@@ -636,7 +667,7 @@ export function createGuardedRuntime(
       await cancelProgram()
       return failedResult('interaction_aborted', RESUME_FAILED_MESSAGE)
     }
-    return handleRunResult(result, env)
+    return handleApprovedRun(result, ELICITATION_RECEIPT, env)
   }
 
   const runDsl = async (

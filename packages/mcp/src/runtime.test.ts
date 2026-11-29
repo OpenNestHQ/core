@@ -1077,7 +1077,106 @@ describe('approval', () => {
       confirmed: true,
     })
     expect(result).toMatchObject({ status: 'completed' })
+    expect(result).toHaveProperty('approval', {
+      status: 'approved',
+      channel: 'fake',
+      method: 'code',
+    })
     expect(runtime.getPendingApproval()).toBeNull()
+  })
+
+  it.each(['code', 'push'] as const)(
+    'reports a %s approval confirmed by respond',
+    async method => {
+      const a = fakeChannel({
+        method,
+        checks: [{ status: 'pending' }, { status: 'approved' }],
+      })
+      const { runtime } = setup([a.channel])
+      seen(await runtime.runDsl('$lock.locked = false'))
+      // The push path already spent the first check inline.
+      if (method === 'code') seen(await runtime.respond({ type: 'approval' }))
+
+      const result = seen(await runtime.respond({ type: 'approval' }))
+
+      expect(result).toHaveProperty('approval', {
+        status: 'approved',
+        channel: 'fake',
+        method,
+      })
+    },
+  )
+
+  it('omits approval when the approved program fails', async () => {
+    const a = fakeChannel({ method: 'push', checks: [{ status: 'approved' }] })
+    const { runtime, fake } = setup([a.channel])
+    fake.resumePending.mockImplementation(async () => {
+      fake.setPending(null)
+      return errorResult('execution_error', 'Boom')
+    })
+
+    const result = seen(await runtime.runDsl('$lock.locked = false'))
+
+    expect(result).toMatchObject({ status: 'failed' })
+    expect(result).not.toHaveProperty('approval')
+  })
+
+  it('omits approval when the approved program pauses on a question', async () => {
+    const a = fakeChannel({ method: 'push', checks: [{ status: 'approved' }] })
+    const { runtime, fake } = setup([a.channel])
+    fake.resumePending.mockImplementation(async () => {
+      fake.setPending(confirmationInteraction)
+      return runResult({
+        status: 'awaiting_interaction',
+        interaction: confirmationInteraction,
+      })
+    })
+
+    const paused = seen(await runtime.runDsl('$lock.locked = false'))
+
+    expect(paused).toMatchObject({ status: 'waiting_for_user' })
+    expect(paused).not.toHaveProperty('approval')
+
+    // The approval was resolved during an earlier call.
+    fake.resumePending.mockImplementation(async () => {
+      fake.setPending(null)
+      return runResult()
+    })
+    const done = seen(await runtime.respond(answer))
+    expect(done).toMatchObject({ status: 'completed' })
+    expect(done).not.toHaveProperty('approval')
+  })
+
+  it('reports the latest of two approvals resolved in one call', async () => {
+    const strong = fakeChannel({
+      name: 'push-channel',
+      method: 'push',
+      checks: [{ status: 'approved' }, { status: 'approved' }],
+    })
+    const { runtime, fake } = setup([strong.channel])
+    const next: UserInteraction = { ...approvalInteraction, id: 'approval_2' }
+    fake.resumePending.mockImplementationOnce(async () => {
+      fake.setPending(next)
+      return runResult({ status: 'awaiting_interaction', interaction: next })
+    })
+
+    const result = seen(await runtime.runDsl('$lock.locked = false'))
+
+    expect(fake.resumePending).toHaveBeenCalledTimes(2)
+    expect(result).toMatchObject({
+      status: 'completed',
+      approval: { channel: 'push-channel', method: 'push' },
+    })
+  })
+
+  it('has no approval field on runs that needed none', async () => {
+    const { runtime, fake } = setup([])
+    fake.runDsl.mockImplementation(async () => runResult())
+
+    const result = seen(await runtime.runDsl('$light.power = on'))
+
+    expect(result).toMatchObject({ status: 'completed' })
+    expect(result).not.toHaveProperty('approval')
   })
 
   it('rejects agent self-approval', async () => {
@@ -1497,6 +1596,11 @@ describe('approval', () => {
     const result = seen(await runtime.runDsl('$lock.locked = false'))
 
     expect(result).toMatchObject({ status: 'completed' })
+    expect(result).toHaveProperty('approval', {
+      status: 'approved',
+      channel: 'fake',
+      method: 'push',
+    })
     expect(a.check).toHaveBeenCalledTimes(1)
     expect(a.check.mock.calls[0]![1]).toStrictEqual({ waitMs: 20_000 })
     expect(fake.resumePending).toHaveBeenCalledWith({
@@ -2013,7 +2117,14 @@ describe('elicitation', () => {
         action: 'accept',
         content: { approve: true },
       }),
-    ).toMatchObject({ status: 'completed' })
+    ).toMatchObject({
+      status: 'completed',
+      approval: {
+        status: 'approved',
+        channel: 'MCP client',
+        method: 'elicitation',
+      },
+    })
     expect(approved.fake.resumePending).toHaveBeenCalledWith({
       type: 'confirmation',
       confirmed: true,
@@ -2084,7 +2195,14 @@ describe('elicitation', () => {
         action: 'accept',
         content: { value: 42 },
       }),
-    ).toMatchObject({ status: 'completed' })
+    ).toMatchObject({
+      status: 'completed',
+      approval: {
+        status: 'approved',
+        channel: 'MCP client',
+        method: 'elicitation',
+      },
+    })
     expect(fake.resumePending).toHaveBeenCalledWith({
       type: 'number_input',
       value: 42,

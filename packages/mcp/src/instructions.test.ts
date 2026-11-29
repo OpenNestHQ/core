@@ -48,6 +48,12 @@ describe('buildInstructions', () => {
     expect(text).toContain('{ type: "approval", code }')
   })
 
+  it('tells the agent an approval happened', () => {
+    expect(text).toMatch(
+      /`completed` result with `approval`[^\n]*user approved[^\n]*never claim[^\n]*no approval was needed/i,
+    )
+  })
+
   it.each([
     'approval_required',
     'approval_unavailable',

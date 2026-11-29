@@ -73,6 +73,16 @@ export interface ApprovalPrompt {
   expiresAt: string
 }
 
+/**
+ * Says that the user approved, during this call, the action that then ran.
+ * Only the channel name and method: never a code, request id or ticket data.
+ */
+export interface ApprovalReceipt {
+  status: 'approved'
+  channel: string
+  method: ApprovalMethod | 'elicitation'
+}
+
 export interface ToolError {
   code: string
   message: string
@@ -99,6 +109,7 @@ export type ToolResult =
       session?: SessionSummary
       deviceFailures?: DeviceFailure[]
       suggestions?: SuggestionPrompt[]
+      approval?: ApprovalReceipt
     }
   | { status: 'waiting_for_user'; interaction: InteractionPrompt }
   | { status: 'waiting_for_approval'; approval: ApprovalPrompt }

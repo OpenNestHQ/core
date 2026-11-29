@@ -145,6 +145,22 @@ The result is `waiting_for_approval`:
 
 While an approval is pending, `run_dsl` and `answer_suggestion` are `blocked` (`interaction_pending`), any other `respond` type gets `approval_required` (without spending the budget), `get_session` shows `pendingApproval` instead of `pendingInteraction`, and `cancel` abandons the program. Codes never appear in results or in `get_session`. After `expiresAt`, `get_session` no longer shows the approval but the program is still pending: `respond` with `{ "type": "approval" }` returns `approval_expired` and cancels it.
 
+When the user approves during a tool call (a push tap within the inline wait, a code or push approval confirmed with `respond`, or an accepted elicitation) and the program then completes, the `completed` result says so:
+
+```ts
+{
+  status: 'completed'
+  // ...result, deviceFailures, suggestions
+  approval?: {
+    status: 'approved'
+    channel: string // e.g. 'Home Assistant', or 'MCP client'
+    method: 'code' | 'push' | 'elicitation'
+  }
+}
+```
+
+It never carries a code or any other request data. The agent should tell the user the action was approved. It is absent when no approval was resolved during that call, including when the program paused on a question after the approval and completed in a later call. If one call resolves several approvals, the last one is reported.
+
 ### Elicitation
 
 Elicitation is the last resort. Channels at or above the required level are tried first, so a configured Home Assistant channel takes a `client_elicitation` action approval whenever it has a target for it. The client's own dialog is used only when no channel supports the request or every send fails, the level is `client_elicitation`, and the client declares form-mode elicitation; the agent then does not receive `waiting_for_approval`. For an action, accepting with `approve: true` runs it; anything else is a denial.
@@ -217,6 +233,7 @@ type ToolResult =
       result?: RunResultSummary
       session?: SessionSummary
       deviceFailures?: { deviceId: string; message: string }[]
+      approval?: ApprovalReceipt // see Approval
     }
   | { status: 'waiting_for_user'; interaction: InteractionPrompt }
   | { status: 'waiting_for_approval'; approval: ApprovalPrompt }

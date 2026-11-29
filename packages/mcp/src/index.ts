@@ -29,6 +29,7 @@ export { buildInstructions } from './instructions.js'
 export type {
   ToolResult,
   ApprovalPrompt,
+  ApprovalReceipt,
   InteractionPrompt,
   RunResultSummary,
   BlockedCode,
