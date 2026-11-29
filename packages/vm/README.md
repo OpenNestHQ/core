@@ -264,12 +264,25 @@ const suggestAmbiance: Middleware = (ctx, next) => {
 
 - device types and rooms exist in the inventory;
 - properties and actions are supported by the target devices;
+- written values match the property type declared in `driverConfig.properties.<name>` (see below);
 - `$it` is set before use;
 - `$variables` are defined before reference;
 - `@if` conditions don't contain ambiguous device references (except `@oneof` variables);
 - both `@if` and `@else` branches are valid.
 
 The interpreter runs it automatically at the start of a fresh execution (`session.cursor === 0`); a program with validation errors is not executed. Suggestion follow-ups skip it.
+
+### Property value types
+
+When a device declares a property `type`, assignments (`=`) and increments (`+=`) to it are checked and converted before reaching the driver:
+
+| Declared type | Accepted values | Sent to the driver |
+|---|---|---|
+| `boolean` | `on`, `off`, `true`, `false` (any case) | `true` / `false` |
+| `number` | numbers, within `range` if declared (for `+=`, the result must be in range) | the number |
+| `string` | quoted strings and bare identifiers, in `values` if declared | the text |
+
+Anything else is a validation error naming the device, the property, the expected type and the given value. Values that change at execution time (e.g. rewritten by a middleware, or an increment result) are checked with the same rule and fail the statement before the write is sent. Properties without a declared type are written as before.
 
 ## State verification
 

@@ -16,6 +16,7 @@ import type { Device, Session, VMError } from './types.js'
 import type { ResolutionIntent } from './types.js'
 import { createSession } from './state.js'
 import { resolveDevices } from './resolver.js'
+import { checkIncrementValue, checkPropertyValue } from './property-values.js'
 import type { CollectionModifier } from '@opennest/lang-core'
 
 interface ShadowVar {
@@ -141,6 +142,36 @@ function checkCapability(
   return error(stmt, ex.details)
 }
 
+/**
+ * Checks the value written by an assignment or increment against the type the
+ * target devices declare. Reported when no candidate accepts it; a value that
+ * only some candidates reject is checked again at execution time.
+ */
+function checkWrittenValue(
+  stmt: Assignment | Increment,
+  property: string,
+  devices: Device[],
+  shadowVars: Map<string, ShadowVar>,
+  itRef: Device | null,
+): VMError | null {
+  const tempSession = makeTempSession(shadowVars, itRef)
+  const candidates = resolveDevices(stmt.path, devices, tempSession, {
+    kind: 'property',
+    name: property,
+  }).devices
+  if (candidates.length === 0) return null
+
+  const check =
+    stmt.kind === 'assignment' ? checkPropertyValue : checkIncrementValue
+  let firstMessage: string | null = null
+  for (const device of candidates) {
+    const result = check(device, property, stmt.value)
+    if (result.ok) return null
+    firstMessage ??= result.message
+  }
+  return firstMessage === null ? null : error(stmt, firstMessage)
+}
+
 function updateItRef(
   deviceType: string,
   selectors: Selector[],
@@ -221,6 +252,18 @@ function validateDevicePath(
     )
     if (capErr) {
       return { errors: [capErr], newItRef: itRef }
+    }
+    if (stmt.kind === 'assignment' || stmt.kind === 'increment') {
+      const valueErr = checkWrittenValue(
+        stmt,
+        intent.name,
+        devices,
+        shadowVars,
+        itRef,
+      )
+      if (valueErr) {
+        return { errors: [valueErr], newItRef: itRef }
+      }
     }
   }
 

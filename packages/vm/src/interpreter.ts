@@ -42,6 +42,7 @@ import { resolveDevices } from './resolver.js'
 import { validateProgram } from './validate.js'
 import { createInteraction } from './interactions/registry.js'
 import { executePlannedActionEffect, evaluateCondition } from './executor.js'
+import { checkIncrementValue, checkPropertyValue } from './property-values.js'
 import type { ExecutedAction } from './executor.js'
 import { runMiddlewarePipelineEffect } from './middleware/pipeline.js'
 import { readProperty } from './effect/driver.js'
@@ -768,6 +769,28 @@ function executeBatch(
 const notSent: ExecutedAction = { change: null, outcome: null, notSent: true }
 
 /**
+ * Checks the values of a batch's writes against the declared property types
+ * (values a middleware may have rewritten): one invalid value fails the
+ * statement before anything is sent.
+ */
+function rejectInvalidValues(
+  actions: PlannedAction[],
+  statement: Statement,
+): InterpretResult | null {
+  const errors: VMError[] = []
+  for (const action of actions) {
+    const check =
+      action.kind === 'set_property'
+        ? checkPropertyValue(action.device, action.property, action.value)
+        : action.kind === 'increment_property'
+          ? checkIncrementValue(action.device, action.property, action.value)
+          : null
+    if (check && !check.ok) errors.push({ statement, message: check.message })
+  }
+  return errors.length > 0 ? { kind: 'error', errors } : null
+}
+
+/**
  * Records a batch in the history and `it`. When a stop kept some actions from
  * being sent, only the sent ones are recorded and the statement is
  * interrupted.
@@ -788,6 +811,33 @@ function recordBatch(
     ? devices.filter(d => sentIds.has(d.id))
     : devices
   if (sentDevices.length === 0 && interrupted) return { kind: 'interrupted' }
+
+  // A write rejected at execution time (e.g. an increment leaving the declared
+  // range) was not sent: its device is not recorded and the statement fails.
+  const rejected = results.flatMap((r, i) =>
+    r.rejected === undefined
+      ? []
+      : [{ id: actions[i]!.device.id, message: r.rejected }],
+  )
+  if (rejected.length > 0) {
+    const rejectedIds = new Set(rejected.map(r => r.id))
+    const sent = sentDevices.filter(d => !rejectedIds.has(d.id))
+    const { changes, outcomes } = splitExecuted(results)
+    if (sent.length > 0) {
+      session.history.push({
+        statement,
+        resolvedDevices: sent,
+        changes,
+        ...(outcomes.length > 0 ? { outcomes } : {}),
+        ...filter,
+      })
+      session.it = sent[0]!
+    }
+    return {
+      kind: 'error',
+      errors: rejected.map(r => ({ statement, message: r.message })),
+    }
+  }
 
   const { changes, outcomes } = splitExecuted(results)
   session.history.push({
@@ -893,6 +943,8 @@ export function applyMiddlewareAndFinish(
       : {}
 
     if (!middleware || middleware.length === 0) {
+      const invalid = rejectInvalidValues(actions, statement)
+      if (invalid) return invalid
       const results = yield* executeBatch(actions, env)
       return recordBatch(
         statement,
@@ -919,6 +971,8 @@ export function applyMiddlewareAndFinish(
       return { kind: 'success' } satisfies InterpretResult
     }
 
+    const invalid = rejectInvalidValues(approved, statement)
+    if (invalid) return invalid
     const results = yield* executeBatch(approved, env)
     const approvedIds = new Set(approved.map(a => a.device.id))
     const approvedDevices = resolutionResult.devices.filter(d =>

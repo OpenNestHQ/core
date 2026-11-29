@@ -10,7 +10,15 @@ import {
   verifyStateEffect,
 } from './execution.js'
 import type { VerificationTarget } from './execution.js'
+import { PropertyValueError } from './effect/errors.js'
 import type { DriverError } from './effect/errors.js'
+import {
+  checkIncrementResult,
+  checkIncrementValue,
+  checkPropertyValue,
+  extractValue,
+} from './property-values.js'
+import type { PropertyValueCheck } from './property-values.js'
 import { readProperty, writeProperty, invokeAction } from './effect/driver.js'
 import { runPromiseRethrowingOriginal } from './effect/run.js'
 import { neverStop } from './effect/stop.js'
@@ -21,6 +29,11 @@ export interface ExecutedAction {
   outcome: ActionOutcome | null
   /** Set when a stop prevented the action from being sent: nothing was done. */
   notSent?: true
+  /**
+   * Set when the value does not match the property's declared type: the
+   * write was not sent and the statement fails with this message.
+   */
+  rejected?: string
 }
 
 /**
@@ -59,6 +72,16 @@ export function executePlannedActionEffect(
           status: 'interrupted',
         })
         return { change: null, outcome: null, notSent: true }
+      }
+      if (dispatched.failure._tag === 'PropertyValueError') {
+        const error = dispatched.failure.message
+        eventBus?.emit({
+          kind: 'action:end',
+          timestamp: Date.now(),
+          status: 'failed',
+          error,
+        })
+        return { change: null, outcome: null, rejected: error }
       }
       const error = errorMessage(dispatched.failure.cause)
       eventBus?.emit({
@@ -124,7 +147,10 @@ function dispatchCommand(
   action: PlannedAction,
   runtime: DriverRuntimeContext,
   stop: StopToken,
-): Effect.Effect<StateChange, DriverError | StopRequested> {
+): Effect.Effect<
+  StateChange,
+  DriverError | StopRequested | PropertyValueError
+> {
   switch (action.kind) {
     case 'set_property':
       return executeAssignmentEffect(
@@ -228,12 +254,19 @@ export function executeAssignmentEffect(
   value: Value,
   runtime: DriverRuntimeContext,
   stop: StopToken = neverStop,
-): Effect.Effect<StateChange, DriverError | StopRequested> {
+): Effect.Effect<
+  StateChange,
+  DriverError | StopRequested | PropertyValueError
+> {
   return Effect.gen(function* () {
+    const newValue = yield* checked(
+      device,
+      property,
+      checkPropertyValue(device, property, value),
+    )
     const oldValue = yield* stop.abandonOnStop(
       readProperty(device, property, runtime),
     )
-    const newValue = extractValue(value)
     yield* stop.abortOnStop(writeProperty(device, property, newValue, runtime))
     return { deviceId: device.id, property, oldValue, newValue }
   })
@@ -245,14 +278,28 @@ export function executeIncrementEffect(
   value: Value,
   runtime: DriverRuntimeContext,
   stop: StopToken = neverStop,
-): Effect.Effect<StateChange, DriverError | StopRequested> {
+): Effect.Effect<
+  StateChange,
+  DriverError | StopRequested | PropertyValueError
+> {
   return Effect.gen(function* () {
+    const increment = (yield* checked(
+      device,
+      property,
+      checkIncrementValue(device, property, value),
+    )) as number
     const currentValue = yield* stop.abandonOnStop(
       readProperty(device, property, runtime),
     )
-    const increment = extractNumericValue(value)
-    const newValue =
-      typeof currentValue === 'number' ? currentValue + increment : increment
+    const newValue = yield* checked(
+      device,
+      property,
+      checkIncrementResult(
+        device,
+        property,
+        typeof currentValue === 'number' ? currentValue + increment : increment,
+      ),
+    )
     yield* stop.abortOnStop(writeProperty(device, property, newValue, runtime))
     return { deviceId: device.id, property, oldValue: currentValue, newValue }
   })
@@ -343,34 +390,21 @@ export function executeAction(
   )
 }
 
-function extractValue(value: Value): unknown {
-  switch (value.kind) {
-    case 'power':
-      return value.value === 'on'
-    case 'number':
-      return value.value
-    case 'string':
-      return value.value
-    case 'identifier':
-      return value.value
-  }
-}
-
-function extractNumericValue(value: Value): number {
-  switch (value.kind) {
-    case 'number':
-      return value.value
-    case 'power':
-      return value.value === 'on' ? 1 : 0
-    case 'string': {
-      const n = Number(value.value)
-      return Number.isNaN(n) ? 0 : n
-    }
-    case 'identifier': {
-      const n = Number(value.value)
-      return Number.isNaN(n) ? 0 : n
-    }
-  }
+/** The checked value, or a `PropertyValueError` (nothing is sent). */
+function checked(
+  device: Device,
+  property: string,
+  check: PropertyValueCheck,
+): Effect.Effect<unknown, PropertyValueError> {
+  return check.ok
+    ? Effect.succeed(check.value)
+    : Effect.fail(
+        new PropertyValueError({
+          deviceId: device.id,
+          property,
+          message: check.message,
+        }),
+      )
 }
 
 export function evaluateCondition(

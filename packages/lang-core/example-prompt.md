@@ -211,7 +211,7 @@ on
 off
 
 Bare keywords, lowercase, unquoted. Used for power properties.
-There is no true/false — use on/off.
+Prefer on/off; true/false (any case) are also accepted for boolean properties.
 
 ## String
 "hello"
