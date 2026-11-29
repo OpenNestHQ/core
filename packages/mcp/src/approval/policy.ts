@@ -1,4 +1,8 @@
-import { ASSURANCE_LEVELS, isAssuranceLevel } from '@opennest/vm'
+import {
+  ASSURANCE_LEVELS,
+  isAssuranceLevel,
+  strongestLevel,
+} from '@opennest/vm'
 import type { AssuranceLevel, PlannedAction } from '@opennest/vm'
 import { z } from 'zod'
 
@@ -6,7 +10,11 @@ import { z } from 'zod'
 export interface ApprovalRule {
   /** `action` is the property or the method. */
   match: { type?: string; room?: string; device?: string; action?: string }
-  level: AssuranceLevel | 'none'
+  /**
+   * Absent means `client_elicitation`, raised to the default level of the
+   * action when that one is stronger.
+   */
+  level?: AssuranceLevel | 'none'
 }
 
 export interface HomeAssistantApprovalConfig {
@@ -44,7 +52,7 @@ const ruleSchema = z.strictObject({
     device: z.exactOptional(z.string()),
     action: z.exactOptional(z.string()),
   }),
-  level: levelSchema.default('client_elicitation'),
+  level: z.exactOptional(levelSchema),
 })
 
 const notifyServiceSchema = z.string().regex(/^notify\.[a-z0-9_]+$/, {
@@ -108,7 +116,8 @@ const SENSITIVE_TYPES: ReadonlySet<string> = new Set([
 
 /**
  * The assurance level an action needs, or `false` when it needs no approval.
- * Reads never do; otherwise the first matching rule wins over the defaults.
+ * Reads never do; otherwise the first matching rule wins over the defaults. An
+ * explicit level applies as written; a rule without one never lowers a default.
  */
 export function levelFor(
   config: ApprovalConfig,
@@ -117,9 +126,20 @@ export function levelFor(
   if (action.kind === 'read_property') return false
 
   const rule = config.rules.find(({ match }) => matches(match, action))
-  if (rule) return rule.level === 'none' ? false : rule.level
+  if (rule?.level !== undefined) {
+    return rule.level === 'none' ? false : rule.level
+  }
 
-  if (!config.defaults || !SENSITIVE_TYPES.has(action.device.type)) return false
+  const byDefault = config.defaults && defaultLevel(action)
+  if (!rule) return byDefault
+  return byDefault
+    ? strongestLevel(['client_elicitation', byDefault])
+    : 'client_elicitation'
+}
+
+/** The level the sensitive defaults give a write. */
+function defaultLevel(action: PlannedAction): AssuranceLevel | false {
+  if (!SENSITIVE_TYPES.has(action.device.type)) return false
   return isSecuring(action) ? false : 'out_of_band_code'
 }
 

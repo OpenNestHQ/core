@@ -121,7 +121,7 @@ describe('parseApprovalConfig', () => {
       rules: [{ match: { type: 'light' } }],
     })
 
-    expect(config.rules[0]?.level).toBe('client_elicitation')
+    expect(config.rules[0]).toEqual({ match: { type: 'light' } })
     expect(levelFor(config, setProperty(bedroomLight))).toBe(
       'client_elicitation',
     )
@@ -293,6 +293,61 @@ describe('levelFor', () => {
     expect(
       levelFor(config, setProperty(device('bed_fan', 'fan', 'bedroom'))),
     ).toBe(false)
+  })
+
+  describe('a rule without level', () => {
+    const entrance = parseApprovalConfig({
+      rules: [{ match: { room: 'entrance' } }],
+    })
+
+    it('never lowers a default', () => {
+      expect(levelFor(entrance, setProperty(lock, 'locked'))).toBe(
+        'out_of_band_code',
+      )
+    })
+
+    it('gives client_elicitation to an action without a default', () => {
+      const light = device('porch_light', 'light')
+
+      expect(levelFor(entrance, setProperty(light))).toBe('client_elicitation')
+      expect(levelFor(entrance, invoke(lock, 'lock'))).toBe(
+        'client_elicitation',
+      )
+    })
+
+    it('gives client_elicitation when the defaults are off', () => {
+      const config = parseApprovalConfig({
+        defaults: false,
+        rules: [{ match: { room: 'entrance' } }],
+      })
+
+      expect(levelFor(config, setProperty(lock, 'locked'))).toBe(
+        'client_elicitation',
+      )
+    })
+
+    it('still wins over a later rule', () => {
+      const config = parseApprovalConfig({
+        rules: [
+          { match: { room: 'entrance' } },
+          { match: { type: 'lock' }, level: 'none' },
+        ],
+      })
+
+      expect(levelFor(config, setProperty(lock, 'locked'))).toBe(
+        'out_of_band_code',
+      )
+    })
+  })
+
+  it('an explicit level lowers a default', () => {
+    const config = parseApprovalConfig({
+      rules: [{ match: { room: 'entrance' }, level: 'client_elicitation' }],
+    })
+
+    expect(levelFor(config, setProperty(lock, 'locked'))).toBe(
+      'client_elicitation',
+    )
   })
 
   it('defaults can be turned off', () => {
