@@ -366,3 +366,168 @@ describe('toDeviceEntries', () => {
     expect(entries[2]).not.toHaveProperty('capabilities')
   })
 })
+
+describe('runCli startup diagnostics', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    registryFailure.error = undefined
+  })
+
+  /** Starts the CLI and returns everything it wrote to stderr. */
+  async function stderrOf(content: string): Promise<string[]> {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const shutdown = await runCli({ OPENNEST_YAML: inventory(content) })
+      await shutdown()
+      return error.mock.calls.map(call => call.map(String).join(' '))
+    } finally {
+      error.mockRestore()
+    }
+  }
+
+  const OWNED = `drivers:
+  homeassistant:
+    url: http://127.0.0.1:9
+    token: secret-token-value
+  mock: {}
+rooms: [entrance, office]
+devices:
+  - id: door_1
+    type: door
+    room: entrance
+    name: Front door
+    driver: mock
+    owners: [alice, bob]
+    properties: {}
+    actions: [unlock, lock]
+  - id: lock_1
+    type: lock
+    room: entrance
+    name: Back lock
+    driver: mock
+    owners: [bob]
+    properties: {}
+    actions: [unlock, lock]
+  - id: light_1
+    type: light
+    room: office
+    name: Desk light
+    driver: mock
+    owners: [carol]
+    properties: {}
+    actions: [toggle]
+`
+
+  it('warns once per owner of a sensitive device that has no notify target', async () => {
+    const lines = await stderrOf(`${OWNED}approval:
+  homeassistant:
+    notify:
+      default: notify.mobile_app_phone
+      owners:
+        alice: notify.mobile_app_alice
+`)
+
+    expect(lines).toEqual([
+      'Approval warning: owner "bob" of sensitive devices door_1, lock_1 has no entry in approval.homeassistant.notify.owners: approvals for these devices cannot be sent to them.',
+    ])
+    expect(lines.join('\n')).not.toContain('secret-token-value')
+  })
+
+  it('warns about sensitive devices nobody owns when there is no default target', async () => {
+    const lines = await stderrOf(`${HA_DRIVER}approval:
+  homeassistant:
+    notify:
+      owners:
+        alice: notify.mobile_app_alice
+`)
+
+    expect(lines).toEqual([
+      'Approval warning: sensitive device door_1 has no owners and approval.homeassistant.notify.default is not set: approvals for it cannot be sent.',
+    ])
+  })
+
+  it('counts an owner that a rule makes sensitive', async () => {
+    const lines = await stderrOf(`${OWNED}approval:
+  rules:
+    - match: { device: light_1 }
+      level: out_of_band_code
+  homeassistant:
+    notify:
+      owners:
+        alice: notify.mobile_app_alice
+        bob: notify.mobile_app_bob
+`)
+
+    expect(lines).toEqual([
+      'Approval warning: owner "carol" of sensitive device light_1 has no entry in approval.homeassistant.notify.owners: approvals for this device cannot be sent to them.',
+    ])
+  })
+
+  it('ignores devices a rule exempts', async () => {
+    const lines = await stderrOf(`${OWNED}approval:
+  rules:
+    - match: { type: lock }
+      level: none
+  homeassistant:
+    notify:
+      owners:
+        alice: notify.mobile_app_alice
+`)
+
+    expect(lines).toEqual([
+      'Approval warning: owner "bob" of sensitive device door_1 has no entry in approval.homeassistant.notify.owners: approvals for this device cannot be sent to them.',
+    ])
+  })
+
+  it('warns when sensitive devices exist but no approval channel is configured', async () => {
+    const lines = await stderrOf(OWNED)
+
+    expect(lines).toEqual([
+      'Approval warning: 2 sensitive devices, no approval channel: their writes will be refused.',
+    ])
+    expect(lines.join('\n')).not.toContain('secret-token-value')
+  })
+
+  it('uses the singular for one sensitive device', async () => {
+    expect(await stderrOf(MOCK_DRIVER)).toEqual([
+      'Approval warning: 1 sensitive device, no approval channel: its writes will be refused.',
+    ])
+  })
+
+  it('says nothing when every sensitive device can be reached', async () => {
+    expect(
+      await stderrOf(`${OWNED}approval:
+  homeassistant:
+    notify:
+      owners:
+        alice: notify.mobile_app_alice
+        bob: notify.mobile_app_bob
+`),
+    ).toEqual([])
+  })
+
+  it('says nothing without sensitive devices', async () => {
+    expect(
+      await stderrOf(`${MOCK_DRIVER}approval:
+  defaults: false
+`),
+    ).toEqual([])
+  })
+})
+
+describe('runCli YAML syntax errors', () => {
+  it('reports the reason and the position, not the source', async () => {
+    const error = await startupError(`drivers:
+  homeassistant:
+    url: http://127.0.0.1:9
+    token: "leaked-token-value
+  mock: {}
+`)
+
+    expect(error.message).toMatch(
+      /^Failed to load inventory .*inventory\.yaml: .+ \(line \d+, column \d+\)$/,
+    )
+    expect(error.message).not.toContain('leaked-token-value')
+    expect(error.message).not.toContain('\n')
+  })
+})

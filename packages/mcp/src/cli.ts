@@ -5,6 +5,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { DeviceRegistry, HAWebSocketClient, toHaWsUrl } from '@opennest/devices'
 import type { Device, InventoryYaml } from '@opennest/devices'
 import { createApprovalMiddleware, OpenNestClient } from '@opennest/sdk'
+import { compareAssurance, strongestLevel } from '@opennest/vm'
+import type { AssuranceLevel, PlannedAction } from '@opennest/vm'
 import yaml from 'js-yaml'
 import type { HumanApprovalChannel } from './approval/channel.js'
 import {
@@ -90,6 +92,115 @@ function loadFailure(yamlPath: string, error: unknown): CliConfigError {
   )
 }
 
+/**
+ * A YAML syntax error, reported by reason and position only: the message of
+ * js-yaml quotes the source around the error, which may hold a token.
+ */
+function syntaxFailure(yamlPath: string, error: unknown): CliConfigError {
+  if (!(error instanceof yaml.YAMLException)) {
+    return new CliConfigError(
+      `Failed to load inventory ${yamlPath}: the file could not be parsed`,
+    )
+  }
+  const { reason, mark } = error as yaml.YAMLException & {
+    mark?: { line?: number; column?: number }
+  }
+  const position =
+    typeof mark?.line === 'number' && typeof mark.column === 'number'
+      ? ` (line ${mark.line + 1}, column ${mark.column + 1})`
+      : ''
+  return new CliConfigError(
+    `Failed to load inventory ${yamlPath}: ${reason}${position}`,
+  )
+}
+
+/** The strongest level any write to the device needs, or `false`. */
+function deviceLevel(
+  config: ApprovalConfig,
+  device: Device,
+): AssuranceLevel | false {
+  const actions = keysOf(device.driverConfig.actions) ?? []
+  const properties = keysOf(device.driverConfig.properties) ?? []
+  const target = device as unknown as PlannedAction['device']
+  const probes: PlannedAction[] = [
+    ...actions.map(
+      method => ({ kind: 'invoke_action', device: target, method }) as const,
+    ),
+    ...properties.map(
+      property =>
+        ({
+          kind: 'set_property',
+          device: target,
+          property,
+          value: { kind: 'string', value: '' },
+        }) as PlannedAction,
+    ),
+  ]
+  if (probes.length === 0) {
+    // Nothing declared: judge a write with no name, so type rules apply.
+    probes.push({ kind: 'invoke_action', device: target, method: '' })
+  }
+  const levels = probes
+    .map(probe => levelFor(config, probe))
+    .filter((level): level is AssuranceLevel => level !== false)
+  return levels.length === 0 ? false : strongestLevel(levels)
+}
+
+function plural(count: number, one: string, many: string): string {
+  return count === 1 ? one : many
+}
+
+/**
+ * Startup warnings about sensitive devices no approval can reach. They name
+ * owners and device ids only, never a token or a notify service.
+ */
+export function approvalWarnings(
+  config: ApprovalConfig,
+  devices: Device[],
+): string[] {
+  const sensitive = devices
+    .map(device => ({ device, level: deviceLevel(config, device) }))
+    .filter(
+      (entry): entry is { device: Device; level: AssuranceLevel } =>
+        entry.level !== false,
+    )
+  if (sensitive.length === 0) return []
+  const notify = config.homeassistant?.notify
+  if (notify === undefined) {
+    // Elicitation can still take `client_elicitation`; nothing takes more.
+    const refused = sensitive.filter(
+      ({ level }) => compareAssurance(level, 'client_elicitation') > 0,
+    ).length
+    if (refused === 0) return []
+    return [
+      `Approval warning: ${refused} sensitive ${plural(refused, 'device', 'devices')}, no approval channel: ${plural(refused, 'its', 'their')} writes will be refused.`,
+    ]
+  }
+  const warnings: string[] = []
+  const unowned = sensitive
+    .filter(({ device }) => (device.owners ?? []).length === 0)
+    .map(({ device }) => device.id)
+  if (unowned.length > 0 && notify.default === undefined) {
+    warnings.push(
+      `Approval warning: sensitive ${plural(unowned.length, 'device', 'devices')} ${unowned.join(', ')} ${plural(unowned.length, 'has', 'have')} no owners and approval.homeassistant.notify.default is not set: approvals for ${plural(unowned.length, 'it', 'them')} cannot be sent.`,
+    )
+  }
+  const unreachable = new Map<string, string[]>()
+  for (const { device } of sensitive) {
+    for (const owner of new Set(device.owners ?? [])) {
+      if (Object.hasOwn(notify.owners, owner)) continue
+      unreachable.set(owner, [...(unreachable.get(owner) ?? []), device.id])
+    }
+  }
+  for (const [owner, ids] of unreachable) {
+    const many = ids.length > 1
+    warnings.push(
+      `Approval warning: owner ${JSON.stringify(owner)} of sensitive ${many ? 'devices' : 'device'} ${ids.join(', ')} has no entry in approval.homeassistant.notify.owners: approvals for ${many ? 'these devices' : 'this device'} cannot be sent to them.`,
+    )
+  }
+  return warnings
+}
+
 function readApprovalConfig(raw: unknown, yamlPath: string): ApprovalConfig {
   try {
     return parseApprovalConfig(raw)
@@ -164,7 +275,7 @@ export async function runCli(
     inventory = yaml.load(readFileSync(yamlPath, 'utf-8')) as
       Inventory | undefined
   } catch (error) {
-    throw loadFailure(yamlPath, error)
+    throw syntaxFailure(yamlPath, error)
   }
 
   // Checked before the registry: a rejected configuration opens no connection.
@@ -180,6 +291,10 @@ export async function runCli(
   }
 
   const devices = toDeviceEntries(registry.getDevices())
+  // stdout is reserved for the MCP protocol: diagnostics go to stderr.
+  for (const warning of approvalWarnings(config, registry.getDevices())) {
+    console.error(warning)
+  }
   const client = new OpenNestClient({
     devices: registry,
     middleware: [

@@ -46,7 +46,9 @@ Typical MCP client entry:
 | `OPENNEST_YAML`               | `opennest.yaml` | Path to the device inventory (relative to the working directory).                                                                                                                                                                                |
 | `OPENNEST_MAX_FAILED_RESUMES` | `2`             | Invalid answers tolerated before giving up: per pending interaction (`respond`, then it is cancelled; approval codes have their own fixed limit) and per suggestion (`answer_suggestion`, then only that suggestion is dismissed). Integer >= 1. |
 
-The inventory is loaded once at startup. If it is missing, unreadable or invalid (including its [`approval`](#approval) section), the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr.
+The inventory is loaded once at startup. If it is missing, unreadable or invalid (including its [`approval`](#approval) section), the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr. A YAML syntax error is reported by reason, line and column only, without quoting the file.
+
+At startup the server also warns on stderr (and still starts) when a sensitive device cannot be approved: once per owner of a sensitive device who has no entry in `approval.homeassistant.notify.owners`, once for sensitive devices without owners when `notify.default` is not set, and once when sensitive devices need more than `client_elicitation` but no approval channel is configured (`N sensitive devices, no approval channel: their writes will be refused`). A device is sensitive when a write to one of its declared actions or properties needs approval under the policy (default sensitive type or a rule). Warnings name owners and device ids, never a token.
 
 ## Approval
 
