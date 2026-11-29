@@ -17,7 +17,7 @@ const NOW = 1_000_000
 interface Post {
   url: string
   init: RequestInit
-  body: { title: string; message: string }
+  body: { title?: string; message: string; data?: { tag?: string } }
 }
 
 /** Stubs `fetch` and records every call. */
@@ -553,6 +553,157 @@ describe('createHomeAssistantChannel', () => {
 
     expect(ticket.expiresAt).toBe(NOW + 3_600_000)
     expect(posts[0]?.body.message).toContain('(expires in 60 min)')
+  })
+})
+
+describe('dismissing Home Assistant notifications', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const CLEAR = { message: 'clear_notification', data: { tag: 'req-1' } }
+
+  it('clears a code notification on release, without the code', async () => {
+    const posts = stubFetch()
+    const channel = makeChannel()
+    const ticket = await channel.request(actionsRequest([unlock(['alice'])]))
+    expect(posts[0]?.body.data).toEqual({ tag: 'req-1' })
+
+    channel.release(ticket)
+
+    expect(posts).toHaveLength(2)
+    expect(posts[1]?.url).toBe(`${HA_URL}/api/services/notify/mobile_app_alice`)
+    expect(posts[1]?.body).toEqual(CLEAR)
+    expect(String(posts[1]?.init.body)).not.toContain(codeIn(posts[0]))
+  })
+
+  it('clears an actionable notification on release', async () => {
+    const posts = stubFetch()
+    const { channel } = makePushChannel()
+    const ticket = await channel.request(REQUEST)
+
+    channel.release(ticket)
+
+    expect(posts).toHaveLength(2)
+    expect(posts[1]?.url).toBe(posts[0]?.url)
+    expect(posts[1]?.body).toEqual(CLEAR)
+    expect(posts[1]?.body.data?.tag).toBe(posts[0]?.body.data?.tag)
+  })
+
+  it('clears an approved request once it is released', async () => {
+    const posts = stubFetch()
+    const channel = makeChannel()
+    const ticket = await channel.request(actionsRequest([unlock(['alice'])]))
+    await channel.check(ticket, { code: codeIn(posts[0]) })
+
+    channel.release(ticket)
+
+    expect(posts.at(-1)?.body).toEqual(CLEAR)
+  })
+
+  it('never sends the clear message to other notify services', async () => {
+    const posts = stubFetch()
+    const channel = makeChannel({
+      notify: {
+        owners: {
+          alice: 'notify.telegram',
+          bob: 'notify.mobile_app_bob',
+          carol: 'notify.family_mobile_app_',
+        },
+      },
+    })
+    const ticket = await channel.request(
+      actionsRequest([unlock(['alice', 'bob', 'carol'])]),
+    )
+
+    channel.release(ticket)
+
+    expect(targets(posts.slice(3))).toEqual(['mobile_app_bob'])
+  })
+
+  it('clears only the targets that accepted the notification', async () => {
+    const posts = stubFetch(url =>
+      url.endsWith('mobile_app_alice')
+        ? new Response('boom', { status: 500 })
+        : new Response('[]'),
+    )
+    const channel = makeChannel()
+    const ticket = await channel.request(
+      actionsRequest([unlock(['alice', 'bob'])]),
+    )
+
+    channel.release(ticket)
+
+    expect(targets(posts.slice(2))).toEqual(['mobile_app_bob'])
+  })
+
+  it('clears each request with its own tag and targets', async () => {
+    const posts = stubFetch()
+    const channel = makeChannel()
+    await channel.request(actionsRequest([unlock(['alice'])]))
+    const second = await channel.request(
+      actionsRequest([unlock(['bob'])], 'req-2'),
+    )
+
+    channel.release(second)
+
+    expect(targets(posts.slice(2))).toEqual(['mobile_app_bob'])
+    expect(posts[2]?.body.data).toEqual({ tag: 'req-2' })
+  })
+
+  it.each([
+    [
+      'a network error',
+      async (): Promise<Response> => {
+        throw new Error(`failed with ${TOKEN}`)
+      },
+    ],
+    ['an HTTP error', async () => new Response('boom', { status: 500 })],
+  ])('swallows %s while clearing', async (_, fail) => {
+    const log = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+      level => vi.spyOn(console, level).mockImplementation(() => {}),
+    )
+    stubFetch()
+    const channel = makeChannel()
+    const ticket = await channel.request(actionsRequest([unlock(['alice'])]))
+    const failing = vi.fn(fail)
+    vi.stubGlobal('fetch', failing)
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+
+    try {
+      expect(() => channel.release(ticket)).not.toThrow()
+      // Unhandled rejections are reported before the next timer fires.
+      await new Promise(resolve => setTimeout(resolve, 10))
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+
+    expect(failing).toHaveBeenCalledOnce()
+    expect(unhandled).not.toHaveBeenCalled()
+    for (const spy of log) expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('clears only once', async () => {
+    const posts = stubFetch()
+    const channel = makeChannel()
+    const ticket = await channel.request(actionsRequest([unlock(['alice'])]))
+    channel.release(ticket)
+
+    channel.release(ticket)
+
+    expect(posts).toHaveLength(2)
+  })
+
+  it('clears nothing for a request that was never delivered', async () => {
+    const posts = stubFetch(() => new Response('boom', { status: 500 }))
+    const channel = makeChannel()
+    await rejectionOf(channel.request(actionsRequest([unlock(['alice'])])))
+
+    channel.release(TICKET)
+
+    expect(posts).toHaveLength(1)
   })
 })
 

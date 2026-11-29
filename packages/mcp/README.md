@@ -122,6 +122,8 @@ It uses the `url` and `token` of `drivers.homeassistant`, which must be set. The
   - if the subscription is refused, it is only retried on the next reconnection;
   - a `notify` target that is not a companion app shows no buttons, so its requests can only expire.
 
+The notification is dismissed on the companion app (`notify.mobile_app_*` targets only) once the request is approved, denied, expired or cancelled; an expired request is only dismissed at the next `respond` or `cancel`.
+
 **Who is notified**: a device without `owners` uses `notify.default`; a device with `owners` uses the targets of those owners in `notify.owners`, and never falls back to the default. For a batch, only targets eligible for **every** action receive it; if there is none, the channel cannot be used. When there are several targets, the request succeeds if at least one accepts the notification (failures of the others are not reported), and any one recipient can approve.
 
 ### What the agent sees

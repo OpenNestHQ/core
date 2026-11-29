@@ -102,6 +102,8 @@ export function createHomeAssistantChannel(options: {
   const sendTimeoutMs = options.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS
   const codes = new CodeBook({ now })
   const pushes = new PushBook({ now })
+  /** Per open request, the targets that accepted its notification. */
+  const delivered = new Map<string, string[]>()
   const ttlSeconds = Math.min(config.codeTtlSeconds, MAX_CODE_TTL_SECONDS)
   const method = config.mode === 'actionable' ? 'push' : 'code'
   if (method === 'push') {
@@ -127,7 +129,7 @@ export function createHomeAssistantChannel(options: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ title: TITLE, ...content }),
+        body: JSON.stringify(content),
         redirect: 'error',
         signal: AbortSignal.timeout(sendTimeoutMs),
       })
@@ -153,6 +155,7 @@ export function createHomeAssistantChannel(options: {
     if (method === 'push') {
       const { approve, deny } = pushes.open(requestId, expiresAt)
       return {
+        title: TITLE,
         message: subject,
         data: {
           tag: requestId,
@@ -166,13 +169,31 @@ export function createHomeAssistantChannel(options: {
     const code = codes.issue(requestId, ttlSeconds * 1000)
     const minutes = Math.ceil(ttlSeconds / 60)
     return {
+      title: TITLE,
       message: `${subject}\nCode: ${code} (expires in ${minutes} min)`,
+      data: { tag: requestId },
     }
   }
 
   const forget = (requestId: string): void => {
     codes.release(requestId)
     pushes.release(requestId)
+  }
+
+  /**
+   * Removes the notification from the phones that received it, without waiting.
+   * Only the companion app understands the message: any other service would
+   * show it as text.
+   */
+  const dismiss = (requestId: string): void => {
+    const targets = delivered.get(requestId) ?? []
+    delivered.delete(requestId)
+    for (const target of targets) {
+      if (!target.startsWith('notify.mobile_app_')) continue
+      const clear = { message: 'clear_notification', data: { tag: requestId } }
+      // A notification left on a phone is harmless: failures are ignored.
+      notify(target, clear).catch(() => {})
+    }
   }
 
   return {
@@ -200,6 +221,10 @@ export function createHomeAssistantChannel(options: {
         forget(requestId)
         throw failures[0]?.reason
       }
+      delivered.set(
+        requestId,
+        targets.filter((_, index) => sends[index]?.status === 'fulfilled'),
+      )
       return { requestId, channel: NAME, method, expiresAt }
     },
 
@@ -212,16 +237,20 @@ export function createHomeAssistantChannel(options: {
       return { status: codes.verify(ticket.requestId, code) }
     },
 
-    release: ticket => forget(ticket.requestId),
+    release: ticket => {
+      forget(ticket.requestId)
+      dismiss(ticket.requestId)
+    },
   }
 }
 
-/** What a notify service receives besides the title. */
+/** What a notify service receives. */
 interface Notification {
+  title?: string
   message: string
-  data?: {
+  data: {
     tag: string
-    actions: Array<{ action: string; title: string }>
+    actions?: Array<{ action: string; title: string }>
   }
 }
 
