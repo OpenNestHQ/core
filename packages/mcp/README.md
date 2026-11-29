@@ -175,7 +175,7 @@ The `opennest-mcp` command serves the 2025-era protocol (`elicitation/create`): 
 
 ### Known limitations
 
-- The Home Assistant driver (`@opennest/devices`) rejects action arguments named after an HA target key (`entity_id`, `device_id`, `area_id`, `floor_id`, `label_id`) and always applies the configured `target` last, so an argument cannot redirect a service call to another entity. When an action declares `parameters`, undeclared arguments are rejected. An action **without** declared `parameters` still passes its other arguments to the service as data (they can override the configured `data`), so the service itself decides what they do: declare `parameters` on generic service actions, or do not expose services whose data can reach other entities.
+- The Home Assistant driver (`@opennest/devices`) rejects action arguments named after an HA target key (`entity_id`, `device_id`, `area_id`, `floor_id`, `label_id`) or named `target`, and always applies the configured `target` last, so an argument cannot redirect a service call to another entity. When an action declares `parameters`, undeclared arguments are rejected. An action **without** declared `parameters` still passes its other arguments to the service as data (they can override the configured `data`), so the service itself decides what they do: declare `parameters` on generic service actions, or do not expose services whose data can reach other entities.
 
 ## Tools
 

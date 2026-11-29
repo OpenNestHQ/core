@@ -41,15 +41,16 @@ export function validateActionArgs(
   }
 }
 
-// HA service target keys. A call argument with one of these names would be
-// merged into the service payload and could redirect the call to another
-// entity than the one the device is bound to.
+// HA service target keys, plus the `target` block that can nest them. A call
+// argument with one of these names would be merged into the service payload and
+// could redirect the call to another entity than the one the device is bound to.
 export const HA_TARGET_KEYS: readonly string[] = [
   'entity_id',
   'device_id',
   'area_id',
   'floor_id',
   'label_id',
+  'target',
 ]
 
 // Rejects call arguments named like an HA target key, whatever the declared

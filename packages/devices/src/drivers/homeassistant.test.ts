@@ -2271,6 +2271,35 @@ describe('HADriver', () => {
       })
     }
 
+    for (const [label, target] of [
+      ['object', { entity_id: 'cover.garage_door' }],
+      ['string', 'cover.garage_door'],
+    ] as const) {
+      it(`should reject a call argument named "target" (${label}) on a service action without parameters`, async () => {
+        fetchSentinel()
+
+        const driver = await initDriver()
+        await expect(
+          driver.executeAction(
+            'd1',
+            'open',
+            { target },
+            {
+              actions: {
+                open: {
+                  service: 'cover.open_cover',
+                  target: { entity_id: 'cover.living_room_blind' },
+                },
+              },
+            },
+          ),
+        ).rejects.toThrow(
+          /Invalid argument "target" for HA action "open" on device "d1": .*target/,
+        )
+        expect(fetch).not.toHaveBeenCalled()
+      })
+    }
+
     it('should keep the configured target when data repeats a target key', async () => {
       const calls: { body: string }[] = []
       mockFetch((_url, init) => {
