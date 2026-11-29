@@ -91,6 +91,12 @@ export interface ApprovalOptions {
 }
 
 export const DEFAULT_MAX_FAILED_RESUMES = 2
+/** Wrong codes accepted per approval request, whatever the retry budget. */
+export const MAX_WRONG_CODES = 3
+/** Failed approval requests (aborted or expired) that start a cool-down. */
+export const MAX_FAILED_APPROVALS = 3
+/** The window those failures are counted in, and the cool-down length. */
+export const APPROVAL_COOLDOWN_MS = 10 * 60_000
 export const DEFAULT_INLINE_WAIT_MS = 20_000
 /** Upper bound for the inline wait, so a huge value cannot overflow timers. */
 export const MAX_INLINE_WAIT_MS = 60_000
@@ -136,6 +142,10 @@ const EXPIRED_MESSAGE =
 const INVALID_CODE_MESSAGE =
   'The code is not valid. Ask the user to read it again; never guess it.'
 const NO_PENDING_APPROVAL_MESSAGE = 'No approval is pending.'
+const COOLDOWN_MESSAGE =
+  'Approvals are paused for 10 minutes after repeated failed or expired approval requests. The program was cancelled; try again later.'
+const WRONG_CODES_MESSAGE =
+  'Too many wrong codes; the approval request was cancelled. Run the program again to send a new code.'
 const RESUME_FAILED_MESSAGE =
   'The approved action could not be resumed; the program was cancelled. Run it again if needed.'
 const ANSWER_SUGGESTION_BLOCKED_MESSAGE =
@@ -187,6 +197,8 @@ interface PendingApproval {
   interactionType: UserInteraction['type']
   channel: HumanApprovalChannel
   ticket: ApprovalTicket
+  /** Wrong codes submitted for this request. */
+  wrongCodes: number
 }
 
 function failedResult(
@@ -256,6 +268,9 @@ export function createGuardedRuntime(
   // The interaction a `needs_elicitation` result asked the client about.
   let pendingElicitation: ElicitableInteraction | null = null
   let failedResumes = 0
+  // When recent approval requests failed, and until when approvals pause.
+  let failedApprovals: number[] = []
+  let pausedUntil = -Infinity
   // Invalid-answer counters per suggestion id, separate from `respond`'s.
   const failedSuggestions = new Map<string, number>()
   // Length of `session.history` when the current program started: the SDK's
@@ -272,10 +287,33 @@ export function createGuardedRuntime(
     }
   }
 
-  const releasePending = (): void => {
+  /** Counts a failed approval request; enough of them pause approvals. */
+  const recordFailedApproval = (): void => {
+    const at = now()
+    failedApprovals = failedApprovals.filter(
+      time => at - time < APPROVAL_COOLDOWN_MS,
+    )
+    failedApprovals.push(at)
+    if (failedApprovals.length >= MAX_FAILED_APPROVALS) {
+      pausedUntil = at + APPROVAL_COOLDOWN_MS
+      failedApprovals = []
+    }
+  }
+
+  /** Approvals stay paused until the cool-down is over (fail closed). */
+  const approvalsPaused = (): boolean => !(now() >= pausedUntil)
+
+  /**
+   * Forgets the held ticket. By default a request that saw a wrong code or
+   * ran past its expiry counts as failed; the human's decision never does.
+   */
+  const releasePending = (failed?: boolean): void => {
     const held = pendingApproval
     pendingApproval = null
     if (held === null) return
+    const counts =
+      failed ?? (held.wrongCodes > 0 || !(now() < held.ticket.expiresAt))
+    if (counts) recordFailedApproval()
     try {
       held.channel.release(held.ticket)
     } catch {
@@ -308,6 +346,10 @@ export function createGuardedRuntime(
     if (requirement.secret === true) {
       await cancelProgram()
       return failedResult('approval_unavailable', SECRET_QUESTION_MESSAGE)
+    }
+    if (approvalsPaused()) {
+      await cancelProgram()
+      return failedResult('approval_unavailable', COOLDOWN_MESSAGE)
     }
     const request: ApprovalRequest = {
       requestId: randomBytes(16).toString('hex'),
@@ -348,6 +390,7 @@ export function createGuardedRuntime(
         interactionType: interaction.type,
         channel,
         ticket,
+        wrongCodes: 0,
       }
       if (ticket.method === 'push') {
         return checkPending({ waitMs: inlineWaitMs }, true, env)
@@ -450,7 +493,7 @@ export function createGuardedRuntime(
     }
     switch (decision.status) {
       case 'approved': {
-        releasePending()
+        releasePending(false)
         if (held.interactionType !== 'confirmation') {
           // Only confirmations can be answered from a channel decision.
           await cancelProgram()
@@ -459,23 +502,23 @@ export function createGuardedRuntime(
         return resumeApproved(env)
       }
       case 'denied': {
-        releasePending()
+        releasePending(false)
         return resumeDenied()
       }
       case 'expired': {
-        releasePending()
+        releasePending(true)
         await cancelProgram()
         failedResumes = 0
         return failedResult('approval_expired', EXPIRED_MESSAGE)
       }
       case 'invalid': {
         if (inline) break
-        failedResumes += 1
-        if (failedResumes > maxFailedResumes) {
-          releasePending()
+        held.wrongCodes += 1
+        if (held.wrongCodes >= MAX_WRONG_CODES) {
+          releasePending(true)
           await cancelProgram()
           failedResumes = 0
-          return failedResult('interaction_aborted', ABORT_MESSAGE)
+          return failedResult('interaction_aborted', WRONG_CODES_MESSAGE)
         }
         return failedResult('invalid_code', INVALID_CODE_MESSAGE)
       }

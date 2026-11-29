@@ -993,7 +993,11 @@ describe('approval', () => {
 
   function setup(
     channels: HumanApprovalChannel[],
-    options: { maxFailedResumes?: number; inlineWaitMs?: number } = {},
+    options: {
+      maxFailedResumes?: number
+      inlineWaitMs?: number
+      now?: () => number
+    } = {},
   ) {
     const fake = fakeClient(null)
     fake.runDsl.mockImplementation(async () => {
@@ -1017,7 +1021,7 @@ describe('approval', () => {
         : {}),
       approval: {
         channels,
-        now: () => NOW,
+        now: options.now ?? (() => NOW),
         ...(options.inlineWaitMs !== undefined
           ? { inlineWaitMs: options.inlineWaitMs }
           : {}),
@@ -1151,6 +1155,180 @@ describe('approval', () => {
     expect(fake.resumePending).not.toHaveBeenCalled()
     expect(a.release).toHaveBeenCalledTimes(1)
     expect(runtime.getPendingApproval()).toBeNull()
+  })
+
+  it('limits wrong codes to 3 per request whatever maxFailedResumes says', async () => {
+    const a = fakeChannel({
+      checks: Array.from({ length: 10 }, () => ({
+        status: 'invalid' as const,
+      })),
+    })
+    const { runtime, fake } = setup([a.channel], { maxFailedResumes: 100 })
+    seen(await runtime.runDsl('$lock.locked = false'))
+
+    const codes: string[] = []
+    for (let i = 0; i < 3; i++) {
+      const r = seen(
+        await runtime.respond({ type: 'approval', code: '000000' }),
+      )
+      codes.push((r as { error: { code: string } }).error.code)
+    }
+
+    expect(codes).toEqual([
+      'invalid_code',
+      'invalid_code',
+      'interaction_aborted',
+    ])
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+    expect(a.check).toHaveBeenCalledTimes(3)
+    expect(runtime.getPendingApproval()).toBeNull()
+  })
+
+  it('counts wrong codes per request, not with maxFailedResumes', async () => {
+    const a = fakeChannel({
+      checks: [{ status: 'invalid' }, { status: 'invalid' }],
+    })
+    const { runtime } = setup([a.channel], { maxFailedResumes: 1 })
+    seen(await runtime.runDsl('$lock.locked = false'))
+
+    const first = seen(
+      await runtime.respond({ type: 'approval', code: '000000' }),
+    )
+    const second = seen(
+      await runtime.respond({ type: 'approval', code: '000000' }),
+    )
+
+    expect(first).toMatchObject({ error: { code: 'invalid_code' } })
+    expect(second).toMatchObject({ error: { code: 'invalid_code' } })
+  })
+
+  describe('cool-down after repeated failures', () => {
+    const PAUSED = {
+      status: 'failed',
+      error: {
+        code: 'approval_unavailable',
+        message:
+          'Approvals are paused for 10 minutes after repeated failed or expired approval requests. The program was cancelled; try again later.',
+      },
+    }
+
+    function wrongCodes() {
+      return fakeChannel({
+        checks: Array.from({ length: 30 }, () => ({
+          status: 'invalid' as const,
+        })),
+      })
+    }
+
+    async function exhaust(runtime: ReturnType<typeof setup>['runtime']) {
+      seen(await runtime.runDsl('$lock.locked = false'))
+      for (let i = 0; i < 3; i++) {
+        seen(await runtime.respond({ type: 'approval', code: '000000' }))
+      }
+    }
+
+    it('refuses new approval requests for 10 minutes after 3 aborted requests', async () => {
+      let now = NOW
+      const a = wrongCodes()
+      const { runtime, fake } = setup([a.channel], { now: () => now })
+
+      await exhaust(runtime)
+      now += 60_000
+      await exhaust(runtime)
+      now += 60_000
+      await exhaust(runtime)
+      expect(a.request).toHaveBeenCalledTimes(3)
+
+      now += 60_000
+      const refused = seen(await runtime.runDsl('$lock.locked = false'))
+      expect(refused).toStrictEqual(PAUSED)
+      expect(a.request).toHaveBeenCalledTimes(3)
+      expect(fake.cancel).toHaveBeenCalledTimes(4)
+      expect(runtime.getPendingApproval()).toBeNull()
+
+      // Still paused just before the end of the cool-down.
+      now += 9 * 60_000 - 1
+      expect(seen(await runtime.runDsl('$lock.locked = false'))).toStrictEqual(
+        PAUSED,
+      )
+
+      // Over once 10 minutes have passed since the third failure.
+      now += 60_001
+      const again = seen(await runtime.runDsl('$lock.locked = false'))
+      expect(again).toMatchObject({ status: 'waiting_for_approval' })
+      expect(a.request).toHaveBeenCalledTimes(4)
+    })
+
+    it('counts expired requests', async () => {
+      let now = NOW
+      const expired = fakeChannel({
+        checks: Array.from({ length: 3 }, () => ({
+          status: 'expired' as const,
+        })),
+      })
+      const { runtime } = setup([expired.channel], { now: () => now })
+      for (let i = 0; i < 3; i++) {
+        seen(await runtime.runDsl('$lock.locked = false'))
+        const r = seen(
+          await runtime.respond({ type: 'approval', code: '123456' }),
+        )
+        expect(r).toMatchObject({ error: { code: 'approval_expired' } })
+        now += 1_000
+      }
+
+      expect(seen(await runtime.runDsl('$lock.locked = false'))).toStrictEqual(
+        PAUSED,
+      )
+    })
+
+    it('counts a request cancelled after a wrong code', async () => {
+      const a = wrongCodes()
+      const { runtime } = setup([a.channel])
+      for (let i = 0; i < 3; i++) {
+        seen(await runtime.runDsl('$lock.locked = false'))
+        seen(await runtime.respond({ type: 'approval', code: '000000' }))
+        seen(await runtime.cancel())
+      }
+
+      expect(seen(await runtime.runDsl('$lock.locked = false'))).toStrictEqual(
+        PAUSED,
+      )
+    })
+
+    it('does not count failures older than 10 minutes', async () => {
+      let now = NOW
+      const a = wrongCodes()
+      const { runtime } = setup([a.channel], { now: () => now })
+
+      await exhaust(runtime)
+      await exhaust(runtime)
+      now += 10 * 60_000
+      await exhaust(runtime)
+
+      const result = seen(await runtime.runDsl('$lock.locked = false'))
+      expect(result).toMatchObject({ status: 'waiting_for_approval' })
+    })
+
+    it('does not count approved, denied or plainly cancelled requests', async () => {
+      const a = fakeChannel({
+        checks: [
+          { status: 'invalid' },
+          { status: 'approved' },
+          { status: 'denied' },
+        ],
+      })
+      const { runtime } = setup([a.channel])
+      seen(await runtime.runDsl('$lock.locked = false'))
+      seen(await runtime.respond({ type: 'approval', code: '000000' }))
+      seen(await runtime.respond({ type: 'approval', code: '123456' }))
+      seen(await runtime.runDsl('$lock.locked = false'))
+      seen(await runtime.respond({ type: 'approval', code: '123456' }))
+      seen(await runtime.runDsl('$lock.locked = false'))
+      seen(await runtime.cancel())
+
+      const result = seen(await runtime.runDsl('$lock.locked = false'))
+      expect(result).toMatchObject({ status: 'waiting_for_approval' })
+    })
   })
 
   it('cancels on expiry', async () => {
