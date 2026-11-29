@@ -10,13 +10,15 @@ import {
   PauseSignal,
 } from '../index.js'
 import type {
+  AskQuestion,
+  AssuranceLevel,
   Device,
   Middleware,
   MiddlewareContext,
   UserResponse,
   VMResult,
 } from '../index.js'
-import { AskStore } from './ask.js'
+import { AskStore, validateQuestion } from './ask.js'
 
 class CountingDriver extends MockDriver {
   sets: { deviceId: string; property: string; value: unknown }[] = []
@@ -506,6 +508,156 @@ describe('ask()', () => {
         value: 'a',
       }),
     ).rejects.toThrow(/ask\(\)/)
+  })
+})
+
+describe('ask() with approval', () => {
+  const pin = {
+    key: 'pin',
+    type: 'number_input' as const,
+    message: 'PIN?',
+    min: 0,
+    max: 9999,
+  }
+
+  async function pauseOn(question: AskQuestion) {
+    const ask = createAsk()
+    const mw: Middleware = async (ctx, next) => {
+      ask(ctx, question)
+      return next()
+    }
+    const result = await harness([mw]).run('tv[living_room].power = on')
+    expect(result.status).toBe('awaiting_interaction')
+    const interaction = result.interaction!
+    if (
+      interaction.type !== 'text_input' &&
+      interaction.type !== 'number_input' &&
+      interaction.type !== 'choice'
+    ) {
+      throw new Error(`unexpected interaction ${interaction.type}`)
+    }
+    return interaction
+  }
+
+  it('carries the approval requirement on the interaction', async () => {
+    const interaction = await pauseOn({
+      ...pin,
+      approval: { level: 'out_of_band_code' },
+    })
+
+    expect(interaction.approval).toStrictEqual({
+      level: 'out_of_band_code',
+      subject: {
+        kind: 'question',
+        key: 'pin',
+        type: 'number_input',
+        message: 'PIN?',
+        min: 0,
+        max: 9999,
+      },
+    })
+  })
+
+  it('describes a choice question with a copy of its options', async () => {
+    const options = roomChoice.options.map(o => ({ ...o }))
+    const interaction = await pauseOn({
+      ...roomChoice,
+      options,
+      approval: { level: 'client_elicitation' },
+    })
+    options[0]!.label = 'Changed'
+
+    expect(interaction.approval!.subject).toStrictEqual({
+      kind: 'question',
+      key: 'mode',
+      type: 'choice',
+      message: 'Which mode?',
+      options: roomChoice.options,
+    })
+  })
+
+  it('leaves the placeholder and unset bounds out of the subject', async () => {
+    const text = await pauseOn({
+      key: 'name',
+      type: 'text_input',
+      message: 'Name?',
+      placeholder: 'room',
+      approval: { level: 'device_signature' },
+    })
+    const number = await pauseOn({
+      key: 'n',
+      type: 'number_input',
+      message: 'N?',
+      approval: { level: 'device_signature' },
+    })
+
+    expect(text.approval!.subject).toStrictEqual({
+      kind: 'question',
+      key: 'name',
+      type: 'text_input',
+      message: 'Name?',
+    })
+    expect(number.approval!.subject).toStrictEqual({
+      kind: 'question',
+      key: 'n',
+      type: 'number_input',
+      message: 'N?',
+    })
+  })
+
+  it('keeps the secret flag', async () => {
+    const interaction = await pauseOn({
+      ...pin,
+      approval: { level: 'out_of_band_code', secret: true },
+    })
+
+    expect(interaction.approval!.secret).toBe(true)
+  })
+
+  it('adds no approval to a question without one', async () => {
+    const interaction = await pauseOn(pin)
+
+    expect('approval' in interaction).toBe(false)
+  })
+
+  it('stores and replays the answer as for any question', async () => {
+    const ask = createAsk()
+    const answers: number[] = []
+    const mw: Middleware = async (ctx, next) => {
+      answers.push(
+        ask(ctx, { ...pin, approval: { level: 'out_of_band_code' } }),
+      )
+      return next()
+    }
+    const h = harness([mw])
+
+    const first = await h.run('tv[living_room].power = on')
+    const second = await h.resume({
+      interactionId: pendingId(first),
+      type: 'number_input',
+      value: 1234,
+    })
+
+    expect(second.status).toBe('success')
+    expect(answers).toEqual([1234])
+    expect(h.driver.sets).toHaveLength(1)
+  })
+
+  it('rejects an unknown level', () => {
+    expect(() =>
+      validateQuestion({
+        ...pin,
+        approval: { level: 'none' as unknown as AssuranceLevel },
+      }),
+    ).toThrow(/approval\.level/)
+  })
+
+  it('rejects an approval without a level', () => {
+    for (const approval of [{}, null]) {
+      expect(() =>
+        validateQuestion({ ...pin, approval } as unknown as AskQuestion),
+      ).toThrow(/approval\.level/)
+    }
   })
 })
 

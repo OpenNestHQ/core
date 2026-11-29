@@ -5,8 +5,13 @@ import type {
   NumberInputInteraction,
   TextInputInteraction,
 } from './types.js'
+import { isAssuranceLevel } from './approval.js'
+import type { ApprovalRequirement, ApprovalSubject } from './approval.js'
 
 export type AskScope = 'device' | 'statement'
+
+/** Marks a question that only a human may answer. */
+type AskApproval = Pick<ApprovalRequirement, 'level' | 'secret'>
 
 export type AskQuestion =
   | {
@@ -15,6 +20,7 @@ export type AskQuestion =
       message: string
       placeholder?: string
       scope?: AskScope
+      approval?: AskApproval
     }
   | {
       key: string
@@ -23,6 +29,7 @@ export type AskQuestion =
       min?: number
       max?: number
       scope?: AskScope
+      approval?: AskApproval
     }
   | {
       key: string
@@ -30,6 +37,7 @@ export type AskQuestion =
       message: string
       options: { value: string; label: string }[]
       scope?: AskScope
+      approval?: AskApproval
     }
 
 /** `number_input` → `number`; `text_input` and `choice` (the option value) → `string`. */
@@ -133,8 +141,11 @@ function generateId(): string {
  * nested in one `@if` share a statement index, so two nested actions on the
  * same device asking the same key share one answer.
  *
+ * `approval` marks the interaction as one that only a human may answer; the
+ * answer is stored and replayed like any other.
+ *
  * Invalid questions (empty key, `choice` without options or with duplicate
- * option values, `min > max`) throw a plain `Error`.
+ * option values, `min > max`, unknown `approval.level`) throw a plain `Error`.
  */
 export function createAsk(): AskFn {
   const store = new AskStore()
@@ -167,6 +178,14 @@ export function createAsk(): AskFn {
 export function validateQuestion(question: AskQuestion, caller = 'ask'): void {
   if (question.key.trim() === '') {
     throw new Error(`${caller}(): question key must be a non-empty string`)
+  }
+  if (
+    question.approval !== undefined &&
+    !isAssuranceLevel(question.approval?.level)
+  ) {
+    throw new Error(
+      `${caller}(): question "${question.key}" has an unknown approval.level (${question.approval?.level})`,
+    )
   }
   switch (question.type) {
     case 'choice': {
@@ -209,9 +228,48 @@ export function validateQuestion(question: AskQuestion, caller = 'ask'): void {
   }
 }
 
-function toInteraction(
-  question: AskQuestion,
-): TextInputInteraction | NumberInputInteraction | ChoiceInteraction {
+type InputInteraction =
+  TextInputInteraction | NumberInputInteraction | ChoiceInteraction
+
+function toInteraction(question: AskQuestion): InputInteraction {
+  const interaction = toInputInteraction(question)
+  const { approval } = question
+  if (approval) {
+    interaction.approval = {
+      level: approval.level,
+      ...(approval.secret !== undefined ? { secret: approval.secret } : {}),
+      subject: toQuestionSubject(question),
+    }
+  }
+  return interaction
+}
+
+/** The question as shown to the person who approves. */
+function toQuestionSubject(question: AskQuestion): ApprovalSubject {
+  return {
+    kind: 'question',
+    key: question.key,
+    type: question.type,
+    message: question.message,
+    ...(question.type === 'number_input' && question.min !== undefined
+      ? { min: question.min }
+      : {}),
+    ...(question.type === 'number_input' && question.max !== undefined
+      ? { max: question.max }
+      : {}),
+    ...(question.type === 'choice'
+      ? { options: copyOptions(question.options) }
+      : {}),
+  }
+}
+
+function copyOptions(
+  options: { value: string; label: string }[],
+): { value: string; label: string }[] {
+  return options.map(o => ({ value: o.value, label: o.label }))
+}
+
+function toInputInteraction(question: AskQuestion): InputInteraction {
   const id = generateId()
   switch (question.type) {
     case 'text_input': {
@@ -240,10 +298,7 @@ function toInteraction(
         id,
         type: 'choice',
         message: question.message,
-        options: question.options.map(o => ({
-          value: o.value,
-          label: o.label,
-        })),
+        options: copyOptions(question.options),
       }
   }
 }
