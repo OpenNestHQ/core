@@ -6,11 +6,16 @@ import type {
   TextInputInteraction,
   TextInputResponse,
 } from './types.js'
+import type { ApprovalRequirement } from './approval.js'
 
-export type InputAnswerSpec =
+export type InputAnswerSpec = (
   | Pick<TextInputInteraction, 'type'>
   | Pick<NumberInputInteraction, 'type' | 'min' | 'max'>
   | Pick<ChoiceInteraction, 'type' | 'options'>
+) & {
+  /** A `secret` answer is never repeated in the failure message. */
+  approval?: Pick<ApprovalRequirement, 'secret'>
+}
 
 export type InputAnswerResponse =
   TextInputResponse | NumberInputResponse | ChoiceResponse
@@ -34,6 +39,8 @@ export function checkInputAnswer(
     }
   }
 
+  const got = (shown: string) => (spec.approval?.secret ? '' : `, got ${shown}`)
+
   switch (spec.type) {
     case 'text_input': {
       const raw: unknown = (response as TextInputResponse).text
@@ -53,7 +60,7 @@ export function checkInputAnswer(
       ) {
         return {
           ok: false,
-          message: `Expected a finite number${range}, got ${value}`,
+          message: `Expected a finite number${range}${got(`${value}`)}`,
         }
       }
       return { ok: true, value }
@@ -67,7 +74,7 @@ export function checkInputAnswer(
         const accepted = spec.options.map(o => `"${o.value}"`).join(', ')
         return {
           ok: false,
-          message: `Expected one of ${accepted}, got "${value}"`,
+          message: `Expected one of ${accepted}${got(`"${value}"`)}`,
         }
       }
       return { ok: true, value }

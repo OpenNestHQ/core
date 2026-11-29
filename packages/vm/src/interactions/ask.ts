@@ -137,15 +137,17 @@ function generateId(): string {
  * replayed on resume and `ask` then returns the answer.
  *
  * Answers are keyed by statement index (`session.cursor`), device id (unless
- * `scope: 'statement'`), question type and `question.key`. Known limitation: statements
- * nested in one `@if` share a statement index, so two nested actions on the
- * same device asking the same key share one answer.
+ * `scope: 'statement'`), question type, `question.key` and, when set,
+ * `approval.level`. Known limitation: statements nested in one `@if` share a
+ * statement index, so two nested actions on the same device asking the same key
+ * share one answer.
  *
  * `approval` marks the interaction as one that only a human may answer; the
- * answer is stored and replayed like any other.
+ * answer is replayed like any other, but only to questions of the same level.
  *
  * Invalid questions (empty key, `choice` without options or with duplicate
- * option values, `min > max`, unknown `approval.level`) throw a plain `Error`.
+ * option values, `min > max`, unknown `approval.level`, non-boolean
+ * `approval.secret`) throw a plain `Error`.
  */
 export function createAsk(): AskFn {
   const store = new AskStore()
@@ -159,7 +161,11 @@ export function createAsk(): AskFn {
     const programId = ctx.session.programId
     const deviceId =
       (question.scope ?? 'device') === 'device' ? ctx.action.device.id : '*'
-    const answerKey = `${ctx.session.cursor}::${deviceId}::${question.type}::${question.key}`
+    // An answer never satisfies the same question at another approval level.
+    const level = question.approval
+      ? `::approval:${question.approval.level}`
+      : ''
+    const answerKey = `${ctx.session.cursor}::${deviceId}::${question.type}::${question.key}${level}`
 
     const answer = store.get(programId, answerKey)
     if (answer !== undefined) return answer as AskAnswer<Q>
@@ -185,6 +191,12 @@ export function validateQuestion(question: AskQuestion, caller = 'ask'): void {
   ) {
     throw new Error(
       `${caller}(): question "${question.key}" has an unknown approval.level (${question.approval?.level})`,
+    )
+  }
+  const secret: unknown = question.approval?.secret
+  if (secret !== undefined && typeof secret !== 'boolean') {
+    throw new Error(
+      `${caller}(): question "${question.key}" has a non-boolean approval.secret`,
     )
   }
   switch (question.type) {
