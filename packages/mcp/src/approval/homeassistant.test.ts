@@ -707,6 +707,143 @@ describe('dismissing Home Assistant notifications', () => {
   })
 })
 
+describe('dismissing Home Assistant notifications on expiry', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const CLEAR = { message: 'clear_notification', data: { tag: 'req-1' } }
+  const TTL = 300_000
+
+  /** A delivered request, with the clock and the timers under control. */
+  async function openRequest(
+    config: Partial<HomeAssistantApprovalConfig> = {},
+    owners = ['alice'],
+  ) {
+    vi.useFakeTimers({ now: NOW })
+    const posts = stubFetch()
+    const channel = makeChannel(config, { now: Date.now })
+    const ticket = await channel.request(actionsRequest([unlock(owners)]))
+    return { posts, channel, ticket }
+  }
+
+  it('clears the notification at expiry', async () => {
+    const { posts } = await openRequest()
+
+    await vi.advanceTimersByTimeAsync(TTL - 1)
+    expect(posts).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(posts).toHaveLength(2)
+    expect(posts[1]?.url).toBe(`${HA_URL}/api/services/notify/mobile_app_alice`)
+    expect(posts[1]?.body).toEqual(CLEAR)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('counts the time the sends took against the expiry', async () => {
+    vi.useFakeTimers({ now: NOW })
+    const posts = stubFetch()
+    let time = NOW
+    const channel = makeChannel({}, { now: () => time })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        posts.push({ url, init, body: JSON.parse(String(init.body)) })
+        time = NOW + TTL + 1000
+        return new Response('[]')
+      }),
+    )
+    await channel.request(actionsRequest([unlock(['alice'])]))
+
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(posts.at(-1)?.body).toEqual(CLEAR)
+  })
+
+  it('sends nothing at expiry once released', async () => {
+    const { posts, channel, ticket } = await openRequest()
+
+    channel.release(ticket)
+
+    expect(posts).toHaveLength(2)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(TTL)
+    expect(posts).toHaveLength(2)
+  })
+
+  it('clears once when released after expiry', async () => {
+    const { posts, channel, ticket } = await openRequest()
+    await vi.advanceTimersByTimeAsync(TTL)
+
+    channel.release(ticket)
+
+    expect(posts.slice(1).map(post => post.body)).toEqual([CLEAR])
+  })
+
+  it('never clears other notify services at expiry', async () => {
+    const { posts } = await openRequest(
+      {
+        notify: {
+          owners: {
+            alice: 'notify.telegram',
+            bob: 'notify.mobile_app_bob',
+          },
+        },
+      },
+      ['alice', 'bob'],
+    )
+
+    await vi.advanceTimersByTimeAsync(TTL)
+
+    expect(targets(posts.slice(2))).toEqual(['mobile_app_bob'])
+  })
+
+  it('schedules nothing for a request that was never delivered', async () => {
+    vi.useFakeTimers({ now: NOW })
+    stubFetch(() => new Response('boom', { status: 500 }))
+
+    await rejectionOf(
+      makeChannel().request(actionsRequest([unlock(['alice'])])),
+    )
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not keep the process alive', async () => {
+    stubFetch()
+    const timeout = vi.spyOn(globalThis, 'setTimeout')
+    const channel = makeChannel()
+
+    const ticket = await channel.request(actionsRequest([unlock(['alice'])]))
+
+    const index = timeout.mock.calls.findIndex(([, delay]) => delay === TTL)
+    const timer = timeout.mock.results[index]?.value as NodeJS.Timeout
+    expect(timer.hasRef()).toBe(false)
+    channel.release(ticket)
+  })
+
+  it.each(['code', 'actionable'] as const)(
+    'still reports a %s request as expired',
+    async mode => {
+      vi.useFakeTimers({ now: NOW })
+      const posts = stubFetch()
+      const channel = makeChannel(
+        { mode },
+        { now: Date.now, actions: fakeActions() },
+      )
+      const ticket = await channel.request(actionsRequest([unlock(['alice'])]))
+
+      await vi.advanceTimersByTimeAsync(TTL)
+
+      expect(posts.at(-1)?.body).toEqual(CLEAR)
+      const code = mode === 'code' ? { code: codeIn(posts[0]) } : {}
+      expect(await channel.check(ticket, code)).toEqual({ status: 'expired' })
+    },
+  )
+})
+
 /** An action source the test taps by hand. */
 function fakeActions() {
   const listeners = new Set<(action: string) => void>()

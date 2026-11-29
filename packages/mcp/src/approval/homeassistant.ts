@@ -104,6 +104,8 @@ export function createHomeAssistantChannel(options: {
   const pushes = new PushBook({ now })
   /** Per open request, the targets that accepted its notification. */
   const delivered = new Map<string, string[]>()
+  /** Per delivered request, the timer that dismisses it at expiry. */
+  const expiries = new Map<string, ReturnType<typeof setTimeout>>()
   const ttlSeconds = Math.min(config.codeTtlSeconds, MAX_CODE_TTL_SECONDS)
   const method = config.mode === 'actionable' ? 'push' : 'code'
   if (method === 'push') {
@@ -186,6 +188,8 @@ export function createHomeAssistantChannel(options: {
    * show it as text.
    */
   const dismiss = (requestId: string): void => {
+    clearTimeout(expiries.get(requestId))
+    expiries.delete(requestId)
     const targets = delivered.get(requestId) ?? []
     delivered.delete(requestId)
     for (const target of targets) {
@@ -194,6 +198,18 @@ export function createHomeAssistantChannel(options: {
       // A notification left on a phone is harmless: failures are ignored.
       notify(target, clear).catch(() => {})
     }
+  }
+
+  /**
+   * Dismisses the notification once it can no longer be answered. The request
+   * itself stays open, so that `check` still reports it as expired.
+   */
+  const dismissAt = (requestId: string, expiresAt: number): void => {
+    const delay = Math.max(0, expiresAt - now())
+    const timer = setTimeout(() => dismiss(requestId), delay)
+    // A pending dismissal must not keep the process alive.
+    timer.unref?.()
+    expiries.set(requestId, timer)
   }
 
   return {
@@ -225,6 +241,7 @@ export function createHomeAssistantChannel(options: {
         requestId,
         targets.filter((_, index) => sends[index]?.status === 'fulfilled'),
       )
+      dismissAt(requestId, expiresAt)
       return { requestId, channel: NAME, method, expiresAt }
     },
 
