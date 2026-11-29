@@ -144,8 +144,10 @@ function checkCapability(
 
 /**
  * Checks the value written by an assignment or increment against the type the
- * target devices declare. Reported when no candidate accepts it; a value that
- * only some candidates reject is checked again at execution time.
+ * target devices declare. A batch (`@all`) writes every candidate, so one
+ * rejection is an error. For a selection still to be made (ambiguous selector,
+ * `@oneof`), it is reported only when no candidate accepts the value; the
+ * chosen device is checked again at execution time.
  */
 function checkWrittenValue(
   stmt: Assignment | Increment,
@@ -155,21 +157,27 @@ function checkWrittenValue(
   itRef: Device | null,
 ): VMError | null {
   const tempSession = makeTempSession(shadowVars, itRef)
-  const candidates = resolveDevices(stmt.path, devices, tempSession, {
+  const resolution = resolveDevices(stmt.path, devices, tempSession, {
     kind: 'property',
     name: property,
-  }).devices
+  })
+  const candidates = resolution.devices
   if (candidates.length === 0) return null
 
   const check =
     stmt.kind === 'assignment' ? checkPropertyValue : checkIncrementValue
-  let firstMessage: string | null = null
+  const messages: string[] = []
   for (const device of candidates) {
     const result = check(device, property, stmt.value)
-    if (result.ok) return null
-    firstMessage ??= result.message
+    if (!result.ok) messages.push(result.message)
   }
-  return firstMessage === null ? null : error(stmt, firstMessage)
+  const first = messages[0]
+  if (first === undefined) return null
+  const batch = !resolution.ambiguous
+  if (batch || messages.length === candidates.length) {
+    return error(stmt, first)
+  }
+  return null
 }
 
 function updateItRef(

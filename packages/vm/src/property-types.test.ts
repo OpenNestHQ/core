@@ -247,6 +247,160 @@ describe('property writes against the declared type', () => {
     })
   })
 
+  describe('more writes', () => {
+    it('stores the text "off" for `mode = off` on a typed string property', async () => {
+      const { driver, devices } = await fixture()
+      const result = await run('thermostat[office].mode = off', { devices })
+      expect(result.status).toBe('success')
+      expect(stored(driver, 'thermostat_office', 'mode')).toBe('off')
+    })
+
+    it('rejects `+=` on a typed non-number property', async () => {
+      const { devices } = await fixture()
+      const errors = validateProgram(
+        parse('thermostat[office].mode += 1'),
+        devices,
+      )
+      expect(errors).toHaveLength(1)
+      expect(errors[0]!.message).toContain('number')
+    })
+  })
+
+  describe('@if comparisons use the declared type', () => {
+    it('compares a typed string property with `off` as text', async () => {
+      const { driver, devices } = await fixture()
+      const result = await run(
+        'thermostat[office].mode = off\n@if thermostat[office].mode? == off\nthermostat[office].target = 12\n@endif',
+        { devices },
+      )
+      expect(result.status).toBe('success')
+      expect(stored(driver, 'thermostat_office', 'target')).toBe(12)
+    })
+
+    it('compares a typed boolean property with `true` as a boolean', async () => {
+      const { driver, devices } = await fixture()
+      const result = await run(
+        'lock[entrance].locked = true\n@if lock[entrance].locked? == true\nthermostat[office].target = 12\n@endif',
+        { devices },
+      )
+      expect(result.status).toBe('success')
+      expect(stored(driver, 'thermostat_office', 'target')).toBe(12)
+    })
+
+    it('keeps comparisons on untyped properties unchanged', async () => {
+      const { driver, devices } = await fixture()
+      driver.seed('legacy_light', { power: true, level: 10 })
+      const result = await run(
+        [
+          '@if light[kitchen].power? == on',
+          'light[kitchen].level = 20',
+          '@endif',
+          '@if light[kitchen].power? == "on"',
+          'light[kitchen].level = 99',
+          '@endif',
+          '@if light[kitchen].level? != 20',
+          'light[kitchen].level = 98',
+          '@endif',
+        ].join('\n'),
+        { devices },
+      )
+      expect(result.status).toBe('success')
+      expect(stored(driver, 'legacy_light', 'level')).toBe(20)
+    })
+
+    it('compares untyped values: power literal vs text, true/false vs booleans', async () => {
+      const { driver, devices } = await fixture()
+      driver.seed('legacy_light', { power: true, level: 10, mode: 'off' })
+      const result = await run(
+        [
+          '@if light[kitchen].mode? == off',
+          'light[kitchen].level = 20',
+          '@endif',
+          '@if light[kitchen].power? == TRUE',
+          'light[kitchen].level += 1',
+          '@endif',
+        ].join('\n'),
+        { devices },
+      )
+      expect(result.status).toBe('success')
+      expect(stored(driver, 'legacy_light', 'level')).toBe(21)
+    })
+  })
+
+  describe('@all batches', () => {
+    async function mixedLocks(): Promise<Fixture> {
+      const base = await fixture()
+      base.driver.seed('back_door', { locked: 'yes' })
+      base.devices.push({
+        id: 'back_door',
+        type: 'lock',
+        room: 'kitchen',
+        name: 'Back Door',
+        driver: base.driver,
+        driverConfig: { properties: { locked: { type: 'string' } } },
+      })
+      return base
+    }
+
+    it('rejects a value that any @all candidate rejects', async () => {
+      const { driver, devices } = await mixedLocks()
+      const program = parse(
+        'thermostat[office].mode = cool\n$a = @all(lock[*])\n$a.locked = maybe',
+      )
+      const errors = validateProgram(program, devices)
+      expect(errors).toHaveLength(1)
+      expect(errors[0]!.message).toContain('Front Door')
+      const result = await executeCommand(
+        { kind: 'run_program', program },
+        { devices },
+      )
+      expect(result.status).toBe('error')
+      expect(result.executed).toEqual([])
+      expect(stored(driver, 'thermostat_office', 'mode')).toBe('heat')
+    })
+
+    it('keeps "no candidate accepts" for ambiguous selectors', async () => {
+      const { devices } = await mixedLocks()
+      expect(validateProgram(parse('lock[*].locked = maybe'), devices)).toEqual(
+        [],
+      )
+      expect(
+        validateProgram(
+          parse('$a = @oneof(lock[*])\n$a.locked = maybe'),
+          devices,
+        ),
+      ).toEqual([])
+      expect(
+        validateProgram(parse('lock[*].locked = 3'), devices),
+      ).toHaveLength(1)
+    })
+
+    it('fails an @all increment when only some results leave the range', async () => {
+      const { driver, devices } = await fixture()
+      driver.seed('thermostat_bedroom', { target: 20 })
+      devices.push({
+        id: 'thermostat_bedroom',
+        type: 'thermostat',
+        room: 'bedroom',
+        name: 'Bedroom Thermostat',
+        driver,
+        driverConfig: {
+          properties: { target: { type: 'number', range: [10, 25] } },
+        },
+      })
+      const result = await run('$t = @all(thermostat[*])\n$t.target += 8', {
+        devices,
+      })
+      expect(result.status).toBe('error')
+      expect(result.errors).toHaveLength(1)
+      expect(result.errors[0]!.message).toContain('Bedroom Thermostat')
+      expect(stored(driver, 'thermostat_office', 'target')).toBe(28)
+      expect(stored(driver, 'thermostat_bedroom', 'target')).toBe(20)
+      const last = result.executed[result.executed.length - 1]!
+      expect(last.resolvedDevices.map(d => d.id)).toEqual(['thermostat_office'])
+    })
+  })
+
   describe('checkPropertyValue', () => {
     it('converts to the declared type', () => {
       const lock = {

@@ -17,8 +17,12 @@ import {
   checkIncrementValue,
   checkPropertyValue,
   extractValue,
+  getDeclaredProperty,
 } from './property-values.js'
-import type { PropertyValueCheck } from './property-values.js'
+import type {
+  PropertyValueCheck,
+  PropertyValueTarget,
+} from './property-values.js'
 import { readProperty, writeProperty, invokeAction } from './effect/driver.js'
 import { runPromiseRethrowingOriginal } from './effect/run.js'
 import { neverStop } from './effect/stop.js'
@@ -407,19 +411,44 @@ function checked(
       )
 }
 
+/**
+ * Compares a read value with a condition literal. When the device declares a
+ * type for the property, the literal is converted like a write (so `== off`
+ * on a string property compares with the text "off", `== true` on a boolean
+ * with `true`). Otherwise, a power literal compares as text with a string
+ * value, and `true`/`false` (any case) as booleans with a boolean value.
+ */
 export function evaluateCondition(
   condition: SimpleCondition,
   actualValue: unknown,
+  device?: PropertyValueTarget,
 ): boolean {
-  const expected = extractValue(condition.value)
-
-  let normalized = actualValue
-  if (typeof actualValue === 'boolean') {
-    if (expected === 'on') normalized = true
-    if (expected === 'off') normalized = false
-  }
-
-  if (condition.op === '==') return normalized == expected
-  if (condition.op === '!=') return normalized != expected
+  const expected = conditionOperand(condition, actualValue, device)
+  if (condition.op === '==') return actualValue == expected
+  if (condition.op === '!=') return actualValue != expected
   return false
+}
+
+function conditionOperand(
+  condition: SimpleCondition,
+  actualValue: unknown,
+  device: PropertyValueTarget | undefined,
+): unknown {
+  const value = condition.value
+  const property = condition.path[condition.path.length - 1]?.identifier
+  if (device && property !== undefined) {
+    if (getDeclaredProperty(device, property)) {
+      const check = checkPropertyValue(device, property, value)
+      if (check.ok) return check.value
+    }
+  }
+  if (value.kind === 'power' && typeof actualValue === 'string') {
+    return value.value
+  }
+  if (value.kind === 'identifier' && typeof actualValue === 'boolean') {
+    const lower = value.value.toLowerCase()
+    if (lower === 'true') return true
+    if (lower === 'false') return false
+  }
+  return extractValue(value)
 }

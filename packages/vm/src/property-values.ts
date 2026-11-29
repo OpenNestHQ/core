@@ -76,7 +76,7 @@ export function checkIncrementValue(
   if (config.type !== 'number') {
     return {
       ok: false,
-      message: `Cannot increment ${describe(device, property)}: expected a number property, but it is declared as ${config.type}`,
+      message: `Cannot increment ${describeTarget(device, property)}: expected a number property, but it is declared as ${config.type}`,
     }
   }
   if (value.kind !== 'number') {
@@ -132,7 +132,7 @@ function checkConstraints(
   ) {
     return {
       ok: false,
-      message: `Invalid value for ${describe(device, property)}: expected one of ${config.values.join(', ')}, got ${formatValue(value)}`,
+      message: `Invalid value for ${describeTarget(device, property)}: expected one of ${config.values.join(', ')}, got ${formatValue(value)}`,
     }
   }
   return { ok: true, value: converted }
@@ -149,7 +149,7 @@ function checkRange(
   if (Array.isArray(range) && (n < range[0] || n > range[1])) {
     return {
       ok: false,
-      message: `Invalid value for ${describe(device, property)}: expected a number between ${range[0]} and ${range[1]}, got ${given}`,
+      message: `Invalid value for ${describeTarget(device, property)}: expected a number between ${range[0]} and ${range[1]}, got ${given}`,
     }
   }
   return { ok: true, value: n }
@@ -169,11 +169,11 @@ function reject(
         : 'a string'
   return {
     ok: false,
-    message: `Invalid value for ${describe(device, property)}: expected ${expected}, got ${given}`,
+    message: `Invalid value for ${describeTarget(device, property)}: expected ${expected}, got ${given}`,
   }
 }
 
-function describe(device: PropertyValueTarget, property: string): string {
+function describeTarget(device: PropertyValueTarget, property: string): string {
   return device.name
     ? `property '${property}' of ${device.name}`
     : `property '${property}'`

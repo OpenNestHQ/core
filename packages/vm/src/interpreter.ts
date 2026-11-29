@@ -1252,7 +1252,7 @@ function evaluateSimpleCondition(
 
     return {
       kind: 'ok',
-      value: evaluateCondition(condition, currentValue),
+      value: evaluateCondition(condition, currentValue, device),
     } satisfies ConditionEvalResult
   })
 }
