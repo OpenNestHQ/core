@@ -1,10 +1,15 @@
 #!/usr/bin/env node
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { DeviceRegistry } from '@opennest/devices'
-import type { Device } from '@opennest/devices'
-import { OpenNestClient } from '@opennest/sdk'
+import type { Device, InventoryYaml } from '@opennest/devices'
+import { createApprovalMiddleware, OpenNestClient } from '@opennest/sdk'
+import yaml from 'js-yaml'
+import type { HumanApprovalChannel } from './approval/channel.js'
+import { createHomeAssistantChannel } from './approval/homeassistant.js'
+import { levelFor, parseApprovalConfig } from './approval/policy.js'
+import type { ApprovalConfig } from './approval/policy.js'
 import { DEFAULT_MAX_FAILED_RESUMES } from './runtime.js'
 import { createOpenNestServer } from './server.js'
 import type { DeviceResourceEntry } from './server.js'
@@ -71,6 +76,45 @@ export interface CliOptions {
   onClosed?: () => void
 }
 
+type Inventory = InventoryYaml & { approval?: unknown }
+
+function loadFailure(yamlPath: string, error: unknown): CliConfigError {
+  return new CliConfigError(
+    `Failed to load inventory ${yamlPath}: ${(error as Error).message}`,
+  )
+}
+
+function readApprovalConfig(raw: unknown, yamlPath: string): ApprovalConfig {
+  try {
+    return parseApprovalConfig(raw)
+  } catch (error) {
+    throw new CliConfigError(
+      `Invalid approval section in ${yamlPath}: ${(error as Error).message}`,
+    )
+  }
+}
+
+/** The channels the `approval` section configures. */
+function approvalChannels(
+  config: ApprovalConfig,
+  inventory: Inventory | undefined,
+): HumanApprovalChannel[] {
+  const { homeassistant } = config
+  if (homeassistant === undefined) return []
+  if (homeassistant.mode === 'actionable') {
+    throw new CliConfigError(
+      'approval.homeassistant.mode "actionable" is not supported yet',
+    )
+  }
+  const { url, token } = inventory?.drivers?.homeassistant ?? {}
+  if (typeof url !== 'string' || !url || typeof token !== 'string' || !token) {
+    throw new CliConfigError(
+      'approval.homeassistant needs the homeassistant driver (url and token) in drivers',
+    )
+  }
+  return [createHomeAssistantChannel({ url, token, config: homeassistant })]
+}
+
 /** Resolves once the server is connected; returns an idempotent shutdown. */
 export async function runCli(
   env: Env,
@@ -83,17 +127,35 @@ export async function runCli(
     )
   }
 
+  let inventory: Inventory | undefined
+  try {
+    inventory = yaml.load(readFileSync(yamlPath, 'utf-8')) as
+      Inventory | undefined
+  } catch (error) {
+    throw loadFailure(yamlPath, error)
+  }
+
+  // Checked before the registry: a rejected configuration opens no connection.
+  const config = readApprovalConfig(inventory?.approval, yamlPath)
+  const channels = approvalChannels(config, inventory)
+
   let registry: DeviceRegistry
   try {
-    registry = DeviceRegistry.fromYaml(yamlPath)
+    // An empty file is rejected by the registry itself.
+    registry = new DeviceRegistry(inventory!)
   } catch (error) {
-    throw new CliConfigError(
-      `Failed to load inventory ${yamlPath}: ${(error as Error).message}`,
-    )
+    throw loadFailure(yamlPath, error)
   }
 
   const devices = toDeviceEntries(registry.getDevices())
-  const client = new OpenNestClient({ devices: registry })
+  const client = new OpenNestClient({
+    devices: registry,
+    middleware: [
+      createApprovalMiddleware({
+        requireApproval: action => levelFor(config, action),
+      }),
+    ],
+  })
   try {
     await client.whenReady()
   } catch (error) {
@@ -111,7 +173,12 @@ export async function runCli(
     return closing
   }
 
-  const server = createOpenNestServer({ client, devices, maxFailedResumes })
+  const server = createOpenNestServer({
+    client,
+    devices,
+    maxFailedResumes,
+    approval: { channels, inlineWaitMs: config.inlineWaitSeconds * 1000 },
+  })
   // The host closing stdin closes the transport: release the drivers.
   server.server.onclose = () => {
     void shutdown().then(() => options.onClosed?.())

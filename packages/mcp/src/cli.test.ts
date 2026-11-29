@@ -1,13 +1,82 @@
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createHomeAssistantChannel } from './approval/homeassistant.js'
 import {
   toDeviceEntries,
   CliConfigError,
   resolveConfig,
   runCli,
 } from './cli.js'
+import { createOpenNestServer } from './server.js'
+import type { OpenNestClient } from '@opennest/sdk'
+
+// A successful start must neither take over the test process stdio nor open a
+// real Home Assistant connection.
+vi.mock('./server.js', () => ({
+  createOpenNestServer: vi.fn(() => ({
+    server: {},
+    connect: async () => {},
+    close: async () => {},
+  })),
+}))
+vi.mock('./approval/homeassistant.js', () => ({
+  createHomeAssistantChannel: vi.fn(() => ({ name: 'Home Assistant' })),
+}))
+vi.mock('@opennest/devices', async importOriginal => {
+  const actual = await importOriginal<typeof import('@opennest/devices')>()
+  class OfflineRegistry extends actual.DeviceRegistry {
+    override async whenReady(): Promise<void> {}
+  }
+  return { ...actual, DeviceRegistry: OfflineRegistry }
+})
+
+const MOCK_DRIVER = `drivers:
+  mock: {}
+rooms: [entrance]
+devices:
+  - id: door_1
+    type: door
+    room: entrance
+    name: Front door
+    driver: mock
+    properties: {}
+    actions: [unlock, lock]
+`
+
+// Port 9 (discard) refuses connections; the driver is closed after each test.
+const HA_DRIVER = MOCK_DRIVER.replace(
+  'drivers:\n',
+  `drivers:
+  homeassistant:
+    url: http://127.0.0.1:9
+    token: test-token
+`,
+)
+
+function inventory(content: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'opennest-mcp-'))
+  const path = join(dir, 'inventory.yaml')
+  writeFileSync(path, content)
+  return path
+}
+
+async function startupError(content: string): Promise<Error> {
+  const error = await runCli({ OPENNEST_YAML: inventory(content) }).catch(
+    e => e,
+  )
+  expect(error).toBeInstanceOf(CliConfigError)
+  return error as Error
+}
+
+/** Starts the CLI and returns what it handed to the server. */
+async function start(content: string) {
+  const shutdown = await runCli({ OPENNEST_YAML: inventory(content) })
+  const options = vi.mocked(createOpenNestServer).mock.lastCall![0]
+  const client = options.client as OpenNestClient
+  return { options, client, shutdown }
+}
 
 describe('resolveConfig', () => {
   it('applies defaults', () => {
@@ -54,6 +123,101 @@ describe('runCli', () => {
     const error = await runCli({ OPENNEST_YAML: path }).catch(e => e)
     expect(error).toBeInstanceOf(CliConfigError)
     expect((error as Error).message).toContain(path)
+  })
+})
+
+describe('runCli approval wiring', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('rejects an invalid approval section', async () => {
+    const error = await startupError(`${MOCK_DRIVER}approval:
+  rules:
+    - match: { type: door }
+      level: max
+`)
+    expect(error.message).toContain('approval.rules[0].level')
+    expect(createOpenNestServer).not.toHaveBeenCalled()
+  })
+
+  it('rejects an empty approval section', async () => {
+    const error = await startupError(`${MOCK_DRIVER}approval:\n`)
+    expect(error.message).toContain('approval')
+    expect(createOpenNestServer).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['no homeassistant driver', MOCK_DRIVER],
+    ['no token', HA_DRIVER.replace('    token: test-token\n', '')],
+    ['an empty url', HA_DRIVER.replace('http://127.0.0.1:9', "''")],
+  ])('requires the HA driver for the HA channel: %s', async (_, base) => {
+    const error = await startupError(`${base}approval:
+  homeassistant:
+    notify: { default: notify.mobile_app_phone }
+`)
+    expect(error.message).toBe(
+      'approval.homeassistant needs the homeassistant driver (url and token) in drivers',
+    )
+    expect(createOpenNestServer).not.toHaveBeenCalled()
+  })
+
+  it('rejects the actionable mode, which is not supported yet', async () => {
+    const error = await startupError(`${HA_DRIVER}approval:
+  homeassistant:
+    notify: { default: notify.mobile_app_phone }
+    mode: actionable
+`)
+    expect(error.message).toBe(
+      'approval.homeassistant.mode "actionable" is not supported yet',
+    )
+    expect(createOpenNestServer).not.toHaveBeenCalled()
+  })
+
+  it('starts with defaults and no section', async () => {
+    const { options, client, shutdown } = await start(MOCK_DRIVER)
+
+    expect(options.approval).toEqual({ channels: [], inlineWaitMs: 20_000 })
+    expect(createHomeAssistantChannel).not.toHaveBeenCalled()
+    await client.runDsl('door[entrance].unlock()')
+    expect(client.getPendingInteraction()).toMatchObject({
+      type: 'confirmation',
+      approval: { level: 'out_of_band_code' },
+    })
+    await shutdown()
+  })
+
+  it('applies the rules and the inline wait of the inventory', async () => {
+    const { options, client, shutdown } = await start(`${MOCK_DRIVER}approval:
+  inlineWaitSeconds: 5
+  rules:
+    - match: { device: door_1 }
+      level: none
+`)
+
+    expect(options.approval?.inlineWaitMs).toBe(5000)
+    const result = await client.runDsl('door[entrance].unlock()')
+    expect(result.status).toBe('success')
+    await shutdown()
+  })
+
+  it('builds the HA channel from the homeassistant driver', async () => {
+    const { options, shutdown } = await start(`${HA_DRIVER}approval:
+  homeassistant:
+    notify: { default: notify.mobile_app_phone }
+`)
+
+    expect(createHomeAssistantChannel).toHaveBeenCalledExactlyOnceWith({
+      url: 'http://127.0.0.1:9',
+      token: 'test-token',
+      config: {
+        notify: { default: 'notify.mobile_app_phone', owners: {} },
+        codeTtlSeconds: 300,
+        mode: 'code',
+      },
+    })
+    expect(options.approval?.channels).toEqual([{ name: 'Home Assistant' }])
+    await shutdown()
   })
 })
 
