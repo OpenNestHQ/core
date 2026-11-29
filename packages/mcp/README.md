@@ -52,11 +52,11 @@ The inventory is loaded once at startup. If it is missing, unreadable or invalid
 
 An agent can answer `respond` on its own, so a question asked there is no protection for a sensitive action. Actions that need approval are therefore answered by the **user**, through a channel the agent does not control: a Home Assistant notification, or the MCP client's own elicitation dialog. If no channel can reach the user, the program is cancelled. Nothing ever falls back to the agent. This is a proof of concept: it has not been tried against a real Home Assistant instance.
 
-**It is on by default**, even when the inventory has no `approval` section: writes and actions on devices of type `lock`, `door`, `garage_door`, `alarm` and `alarm_panel` require at least `out_of_band_code`. Without a Home Assistant channel, they are refused (`approval_unavailable`).
+**It is on by default**, even when the inventory has no `approval` section: writes and actions on devices of type `lock`, `door`, `garage_door`, `alarm` and `alarm_panel` require `out_of_band_code`, except calls to the securing actions (`lock`, `close`, `arm*`) and unless a rule says otherwise: an explicit rule level can lower or raise the default. Without a Home Assistant channel, actions that need `out_of_band_code` are refused (`approval_unavailable`).
 
 ### The `approval` section
 
-A top-level section of the inventory, next to `drivers` and `devices`. Every key is optional, except `notify` inside `homeassistant` (its services are written `notify.<name>`). The section itself must not be empty, and unknown keys are rejected.
+A top-level section of the inventory, next to `drivers` and `devices`. Every key is optional, except `match` in each rule and `notify` inside `homeassistant` (its services are written `notify.<name>`). A bare `approval:` (no value) is rejected, while `approval: {}` is accepted and gives the defaults. Unknown keys are rejected.
 
 ```yaml
 drivers:
@@ -145,7 +145,7 @@ While an approval is pending, `run_dsl` and `answer_suggestion` are `blocked` (`
 
 ### Elicitation
 
-When the client declares form-mode elicitation, a `client_elicitation` approval is asked in the client's own dialog; the agent does not receive `waiting_for_approval`. Accepting with `approve: true` runs the actions; anything else is a denial.
+Elicitation is the last resort. Channels at or above the required level are tried first, so a configured Home Assistant channel takes a `client_elicitation` action approval whenever it has a target for it. The client's own dialog is used only when no channel supports the request or every send fails, the level is `client_elicitation`, and the client declares form-mode elicitation; the agent then does not receive `waiting_for_approval`. For an action, accepting with `approve: true` runs it; anything else is a denial.
 
 **Elicitation trusts the MCP client.** A client hook or a full-access mode can accept it with no human involved. That is why it is used only for `client_elicitation`, and never for the default sensitive types unless a rule lowers them to it.
 
@@ -153,7 +153,11 @@ The `opennest-mcp` command serves the 2025-era protocol (`elicitation/create`): 
 
 ### Embedding
 
-`createOpenNestServer` does **not** install the guard: the CLI does. An embedder must add `createApprovalMiddleware` (re-exported by `@opennest/sdk`) to its client, with its own policy, or nothing requires approval. Channels are passed as `approval: { channels, inlineWaitMs }`, where each channel implements `HumanApprovalChannel`. The inventory policy and the Home Assistant channel are not exported by this package. With no channel, elicitation is the only way to approve.
+`createOpenNestServer` does **not** install the guard: the CLI does. An embedder must add `createApprovalMiddleware` (re-exported by `@opennest/sdk`) to its client, with its own policy, or there is no policy-based action approval (`ask()` questions with `approval` still require it). Channels are passed as `approval: { channels, inlineWaitMs }`, where each channel implements `HumanApprovalChannel`. The inventory policy and the Home Assistant channel are not exported by this package. With no channel, elicitation is the only way to approve.
+
+### Known limitations
+
+- The Home Assistant driver (`@opennest/devices`) merges the arguments of a `service` action into the service payload after the configured `target` and `data`, and does not reject undeclared arguments. An argument such as `entity_id` can therefore redirect a service call to another entity, while the approval policy judges the declared device, not the entity actually called. Until this is fixed, do not expose generic service actions on non-sensitive devices that could target sensitive entities.
 
 ## Tools
 
