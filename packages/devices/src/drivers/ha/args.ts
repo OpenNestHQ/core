@@ -19,6 +19,14 @@ export function validateActionArgs(
   if (declared.length === 0) return
 
   const provided = args ?? {}
+  const names = declared.map(parameter => parameter.name)
+  for (const name of Object.keys(provided)) {
+    if (!names.includes(name)) {
+      throw new Error(
+        `Unknown argument "${name}" for HA action "${action}" on device "${deviceId}": declared parameters are ${names.map(n => `"${n}"`).join(', ')}`,
+      )
+    }
+  }
   for (const parameter of declared) {
     const value = provided[parameter.name]
     if (value === undefined) {
@@ -30,6 +38,33 @@ export function validateActionArgs(
       continue
     }
     checkValue(deviceId, action, parameter, value)
+  }
+}
+
+// HA service target keys. A call argument with one of these names would be
+// merged into the service payload and could redirect the call to another
+// entity than the one the device is bound to.
+export const HA_TARGET_KEYS: readonly string[] = [
+  'entity_id',
+  'device_id',
+  'area_id',
+  'floor_id',
+  'label_id',
+]
+
+// Rejects call arguments named like an HA target key, whatever the declared
+// parameters say: the configured target is the only target of a service call.
+export function rejectTargetArgs(
+  deviceId: string,
+  action: string,
+  args: Record<string, unknown> | undefined,
+): void {
+  for (const name of Object.keys(args ?? {})) {
+    if (HA_TARGET_KEYS.includes(name)) {
+      throw new Error(
+        `Invalid argument "${name}" for HA action "${action}" on device "${deviceId}": it is an HA target key, and the target comes from the device configuration only`,
+      )
+    }
   }
 }
 
