@@ -171,7 +171,7 @@ describe('createHomeAssistantChannel', () => {
     })
     expect(posts[0]?.body.title).toBe('OpenNest approval')
     expect(posts[0]?.body.message).toMatch(
-      /^Run unlock\(\) on Front door \(lock in entrance\)\nCode: \d{6} \(expires in 5 min\)$/,
+      /^Front door \(lock in entrance\): run unlock\(\)\nCode: \d{6} \(expires in 5 min\)$/,
     )
   })
 
@@ -228,7 +228,7 @@ describe('createHomeAssistantChannel', () => {
 
     expect(targets(posts)).toEqual(['mobile_app_bob'])
     expect(posts[0]?.body.message).toMatch(
-      /^Run unlock\(\) on Front door \(lock in entrance\)\nRun unlock\(\) on Back door \(lock in entrance\)\nCode: \d{6} /,
+      /^Front door \(lock in entrance\): run unlock\(\)\nBack door \(lock in entrance\): run unlock\(\)\nCode: \d{6} /,
     )
   })
 
@@ -611,7 +611,7 @@ describe('createHomeAssistantChannel in actionable mode', () => {
     expect(posts).toHaveLength(1)
     expect(posts[0]?.body).toEqual({
       title: 'OpenNest approval',
-      message: 'Run unlock() on Front door (lock in entrance)',
+      message: 'Front door (lock in entrance): run unlock()',
       data: {
         tag: 'req-1',
         actions: [

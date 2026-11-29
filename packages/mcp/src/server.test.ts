@@ -356,7 +356,7 @@ const LOW_APPROVAL: UserInteraction = {
 }
 
 const APPROVAL_FORM = {
-  message: 'Set power to on on Bedroom Light (light in bedroom)',
+  message: 'Bedroom Light (light in bedroom): set power to "on"',
   requestedSchema: {
     type: 'object',
     properties: { approve: { type: 'boolean', title: 'Approve' } },

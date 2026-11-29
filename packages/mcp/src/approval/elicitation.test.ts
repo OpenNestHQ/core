@@ -40,7 +40,7 @@ describe('toElicitationForm', () => {
 
     expect(toElicitationForm(interaction)).toStrictEqual({
       message:
-        'Set locked to false on Front Door (lock in entrance)\nRun unlock(code=none) on Back Door (lock in kitchen)',
+        'Front Door (lock in entrance): set locked to "false"\nBack Door (lock in kitchen): run unlock(code="none")',
       requestedSchema: {
         type: 'object',
         properties: { approve: { type: 'boolean', title: 'Approve' } },

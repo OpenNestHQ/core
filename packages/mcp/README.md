@@ -41,9 +41,9 @@ Typical MCP client entry:
 
 ### Environment variables
 
-| Variable                      | Default         | Description                                                                                    |
-| ----------------------------- | --------------- | ---------------------------------------------------------------------------------------------- |
-| `OPENNEST_YAML`               | `opennest.yaml` | Path to the device inventory (relative to the working directory).                              |
+| Variable                      | Default         | Description                                                                                                                                                                                                            |
+| ----------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENNEST_YAML`               | `opennest.yaml` | Path to the device inventory (relative to the working directory).                                                                                                                                                      |
 | `OPENNEST_MAX_FAILED_RESUMES` | `2`             | Invalid answers tolerated before giving up: per pending interaction or approval code (`respond`, then it is cancelled) and per suggestion (`answer_suggestion`, then only that suggestion is dismissed). Integer >= 1. |
 
 The inventory is loaded once at startup. If it is missing, unreadable or invalid (including its [`approval`](#approval) section), the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr.
@@ -83,12 +83,12 @@ approval:
         alice: notify.mobile_app_alice
 ```
 
-| Key                 | Default | Description                                                                                  |
-| ------------------- | ------- | -------------------------------------------------------------------------------------------- |
-| `defaults`          | `true`  | Whether the default sensitive types need approval. `false` leaves only your rules.            |
+| Key                 | Default | Description                                                                                                                                                           |
+| ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `defaults`          | `true`  | Whether the default sensitive types need approval. `false` leaves only your rules.                                                                                    |
 | `rules`             | `[]`    | `{ match: { type?, room?, device?, action? }, level? }`. All the `match` fields that are set must apply; `device` is a device id, `action` a property or method name. |
-| `inlineWaitSeconds` | `20`    | How long a push approval is waited for inside a tool call (at most 60).                       |
-| `homeassistant`     | none    | The [Home Assistant channel](#home-assistant-channel). Without it, only elicitation is left.  |
+| `inlineWaitSeconds` | `20`    | How long a push approval is waited for inside a tool call (at most 60).                                                                                               |
+| `homeassistant`     | none    | The [Home Assistant channel](#home-assistant-channel). Without it, only elicitation is left.                                                                          |
 
 `level` is `client_elicitation`, `out_of_band_code`, `device_signature` or `none` (see the [assurance levels](../vm/README.md#assurance-levels)). No channel provides `device_signature` yet, so such actions are refused.
 
@@ -112,7 +112,7 @@ Questions that require approval (`ask()` with `approval`, for embedders) can onl
 
 ### Home Assistant channel
 
-It uses the `url` and `token` of `drivers.homeassistant`, which must be set. The notification describes the actions, rendered by the server from the planned actions, never from text written by the agent.
+It uses the `url` and `token` of `drivers.homeassistant`, which must be set. The notification describes the actions, rendered by the server from the planned actions, never from text written by the agent. Each action is one line that starts with the device from the inventory, for example `Front door (lock in entrance): run unlock(code="1234")` or `Garage (door in entrance): set position to "100"`. Values chosen by the agent are quoted, capped at 40 characters (then `…`), and control, format and bidirectional characters are removed from every field. Elicitation dialogs use the same text.
 
 - **`mode: code`** (default; any `notify` service): the notification carries a 6-digit one-time code, valid for `codeTtlSeconds` (default 300, at most 3600). The user gives it to the agent, which calls `respond` with `{ "type": "approval", "code": "482913" }`. A wrong or missing code returns `invalid_code` and spends the retry budget. A code cannot deny: use `cancel`.
 - **`mode: actionable`** (Home Assistant companion app): the notification carries **Approve** and **Deny** buttons, and no code. The request also lasts `codeTtlSeconds`. The server listens for `mobile_app_notification_action` events over a websocket (Home Assistant may require an administrator token for that subscription). Limits:
@@ -276,31 +276,31 @@ type InteractionPrompt =
 
 ### Error codes
 
-| Code                           | Status    | Meaning                                                                                                   |
-| ------------------------------ | --------- | --------------------------------------------------------------------------------------------------------- |
-| `parse_error`                  | `failed`  | The HomeDSL program has a syntax error.                                                                   |
-| `validation_error`             | `failed`  | The program parsed but failed static validation (unknown device, unsupported property, ...).              |
-| `execution_failed`             | `failed`  | The program was valid but the VM/runtime reported errors (device driver failures are `deviceFailures`).   |
-| `interaction_pending`          | `blocked` | `run_dsl` or `answer_suggestion` was called while an interaction is pending. `respond` or `cancel` first. |
-| `no_pending_interaction`       | `blocked` | `respond` was called with nothing pending. (Also a retryable `failed` code, see below.)                   |
-| `interaction_id_mismatch`      | `failed`  | The answer targeted a stale interaction. Retryable.                                                       |
-| `interaction_type_mismatch`    | `failed`  | The answer `type` does not match the pending interaction or suggestion. Retryable; for a suggestion it spends no budget. |
-| `unknown_device_id`            | `failed`  | A `device_selection` answer named a device that is not among the choices. Retryable.                      |
-| `no_pending_program`           | `failed`  | The session lost its suspended program. Retryable.                                                        |
-| `no_session`                   | `failed`  | The core could not resume because there is no active session.                                             |
-| `invalid_response`             | `failed`  | An answer to a text/number/choice question was rejected (empty, out of range, unknown option). Retryable. |
-| `suggestion_not_found`         | `failed`  | `answer_suggestion` named a suggestion that was answered or dropped by a newer command. Not retryable.    |
-| `suggestion_unavailable`       | `failed`  | The suggestion's name is not registered in this runtime (e.g. after a restart). Not retryable.            |
-| `suggestion_aborted`           | `failed`  | Too many invalid answers to one suggestion; only it was dismissed (session and siblings kept).            |
+| Code                           | Status    | Meaning                                                                                                                                                        |
+| ------------------------------ | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parse_error`                  | `failed`  | The HomeDSL program has a syntax error.                                                                                                                        |
+| `validation_error`             | `failed`  | The program parsed but failed static validation (unknown device, unsupported property, ...).                                                                   |
+| `execution_failed`             | `failed`  | The program was valid but the VM/runtime reported errors (device driver failures are `deviceFailures`).                                                        |
+| `interaction_pending`          | `blocked` | `run_dsl` or `answer_suggestion` was called while an interaction is pending. `respond` or `cancel` first.                                                      |
+| `no_pending_interaction`       | `blocked` | `respond` was called with nothing pending. (Also a retryable `failed` code, see below.)                                                                        |
+| `interaction_id_mismatch`      | `failed`  | The answer targeted a stale interaction. Retryable.                                                                                                            |
+| `interaction_type_mismatch`    | `failed`  | The answer `type` does not match the pending interaction or suggestion. Retryable; for a suggestion it spends no budget.                                       |
+| `unknown_device_id`            | `failed`  | A `device_selection` answer named a device that is not among the choices. Retryable.                                                                           |
+| `no_pending_program`           | `failed`  | The session lost its suspended program. Retryable.                                                                                                             |
+| `no_session`                   | `failed`  | The core could not resume because there is no active session.                                                                                                  |
+| `invalid_response`             | `failed`  | An answer to a text/number/choice question was rejected (empty, out of range, unknown option). Retryable.                                                      |
+| `suggestion_not_found`         | `failed`  | `answer_suggestion` named a suggestion that was answered or dropped by a newer command. Not retryable.                                                         |
+| `suggestion_unavailable`       | `failed`  | The suggestion's name is not registered in this runtime (e.g. after a restart). Not retryable.                                                                 |
+| `suggestion_aborted`           | `failed`  | Too many invalid answers to one suggestion; only it was dismissed (session and siblings kept).                                                                 |
 | `interaction_aborted`          | `failed`  | Too many invalid answers or approval codes (`OPENNEST_MAX_FAILED_RESUMES`), or an approved action could not be resumed; the program was cancelled. Start over. |
-| `approval_required`            | `failed`  | `respond` used another `type` while an approval is pending. Only the user can approve.                     |
-| `approval_unavailable`         | `failed`  | No channel can reach the user, or the question needs a secret; the program was cancelled. Not retryable.   |
-| `approval_denied`              | `failed`  | The user denied the action; it was not run and the program stopped.                                        |
-| `approval_expired`             | `failed`  | The request expired; the program was cancelled. Call `run_dsl` again to send a new one.                    |
-| `invalid_code`                 | `failed`  | The approval code is wrong or missing; the approval stays pending. Retryable within the budget.            |
-| `no_pending_approval`          | `blocked` | `respond` with `type: "approval"` while no approval is pending.                                            |
-| `unsupported_interaction_type` | `failed`  | The runtime suspended on an interaction type this server cannot present.                                  |
-| `core_error`                   | `failed`  | Unexpected error from the OpenNest core.                                                                  |
+| `approval_required`            | `failed`  | `respond` used another `type` while an approval is pending. Only the user can approve.                                                                         |
+| `approval_unavailable`         | `failed`  | No channel can reach the user, or the question needs a secret; the program was cancelled. Not retryable.                                                       |
+| `approval_denied`              | `failed`  | The user denied the action; it was not run and the program stopped.                                                                                            |
+| `approval_expired`             | `failed`  | The request expired; the program was cancelled. Call `run_dsl` again to send a new one.                                                                        |
+| `invalid_code`                 | `failed`  | The approval code is wrong or missing; the approval stays pending. Retryable within the budget.                                                                |
+| `no_pending_approval`          | `blocked` | `respond` with `type: "approval"` while no approval is pending.                                                                                                |
+| `unsupported_interaction_type` | `failed`  | The runtime suspended on an interaction type this server cannot present.                                                                                       |
+| `core_error`                   | `failed`  | Unexpected error from the OpenNest core.                                                                                                                       |
 
 Malformed tool input (schema violations, e.g. `respond` without `deviceId`) is rejected by the MCP layer as an `isError` transport error with plain text; it is not a `ToolResult` and does not consume the retry budget.
 
