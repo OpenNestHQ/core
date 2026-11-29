@@ -5,6 +5,7 @@ import type {
 } from '@opennest/sdk'
 import type { MissingParameter } from '@opennest/vm'
 import type { SessionSummary } from './session.js'
+import type { ApprovalMethod } from './approval/channel.js'
 
 /** A single selectable option exposed to the agent (device or choice id). */
 export interface InteractionChoice {
@@ -57,7 +58,20 @@ export type SuggestionPrompt = {
   | { type: 'choice'; prompt: string; choices: InteractionChoice[] }
 )
 
-export type BlockedCode = 'interaction_pending' | 'no_pending_interaction'
+export type BlockedCode =
+  'interaction_pending' | 'no_pending_interaction' | 'no_pending_approval'
+
+/**
+ * Where the user approves a pending action. Never carries a code or a
+ * secret: only the channel name, how the answer comes back, the copy to
+ * relay and when the request expires (ISO 8601).
+ */
+export interface ApprovalPrompt {
+  channel: string
+  method: ApprovalMethod
+  prompt: string
+  expiresAt: string
+}
 
 export interface ToolError {
   code: string
@@ -87,6 +101,7 @@ export type ToolResult =
       suggestions?: SuggestionPrompt[]
     }
   | { status: 'waiting_for_user'; interaction: InteractionPrompt }
+  | { status: 'waiting_for_approval'; approval: ApprovalPrompt }
   | {
       status: 'blocked'
       error: { code: BlockedCode; message: string; interactionType?: string }
