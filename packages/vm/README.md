@@ -106,6 +106,8 @@ The VM uses an extensible interaction system instead of hardcoding ambiguity. Wh
 
 `action_parameter` comes from the device config: required parameters are declared in `driverConfig.actions.<name>.parameters` (`{ name, type, required, values? }`). The answer values are strings, converted by parameter type: `number` → number, `power` → `on` / `off`, `string` and `enum` → string.
 
+`confirmation`, `text_input`, `number_input` and `choice` interactions may also carry `approval`: only a human may answer them (see [Human approval](#human-approval)).
+
 Answers to `ask()` questions are validated: a `number_input` outside `min`/`max` (inclusive) or not finite, an empty `text_input` (after trimming), or a `choice` value that is not one of the options is rejected with the error code `invalid_response`. The error is retryable and the question stays pending. `checkInputAnswer(spec, response)` exposes the same check.
 
 A rejected resume is an `error` result with nothing executed; `errors[0].code` is one of the `InteractionErrorCode`s: `no_session`, `no_pending_program`, `no_pending_interaction`, `interaction_id_mismatch`, `interaction_type_mismatch`, `unknown_device_id`, `invalid_response`.
@@ -122,7 +124,7 @@ Each `ExcludedDevice` is `{ deviceId, deviceName, reason, details }`, with `reas
 
 ## Middleware
 
-Middleware forms a composable Koa-style `(ctx, next)` pipeline between statement resolution and device execution. Each `(device, operation)` pair — a `PlannedAction` (`set_property`, `increment_property`, `read_property` or `invoke_action`) — passes through the ordered chain before dispatch. `ctx` is `{ action, session, devices }`; a middleware returns a `Promise<PipelineOutcome>` (`execute`, `blocked`, `skipped` or `paused`). Add `middleware` to `VMContext`:
+Middleware forms a composable Koa-style `(ctx, next)` pipeline between statement resolution and device execution. Each `(device, operation)` pair — a `PlannedAction` (`set_property`, `increment_property`, `read_property` or `invoke_action`) — passes through the ordered chain before dispatch. `ctx` is `{ action, session, devices, batch? }`, where `batch` lists all the planned actions of the current statement, in order, as planned before the middleware chain (actions replaced or expanded by a middleware are not in it); a middleware returns a `Promise<PipelineOutcome>` (`execute`, `blocked`, `skipped` or `paused`). Add `middleware` to `VMContext`:
 
 ```ts
 import { createConfirmationMiddleware, executeCommand } from '@opennest/vm'
@@ -145,6 +147,7 @@ const result = await executeCommand(
 |---|---|
 | `noopMiddleware` | Always calls `next()` — template/skeleton |
 | `createConfirmationMiddleware({ requireConfirmation, message? })` | Pauses for a `confirmation` on matching actions; a denial blocks the action |
+| `createApprovalMiddleware({ requireApproval, message? })` | Pauses once per statement for a `confirmation` that only a human may answer (see [Human approval](#human-approval)) |
 
 ### Flow control
 
@@ -205,7 +208,8 @@ const askTemperature: Middleware = (ctx, next) => {
 
 - `scope`: `'device'` (default) asks once per device, so `@all(...)` asks one question per device; `'statement'` asks once per statement.
 - Answers live for the current program run only and never leak into a later run. Each `createAsk()` has its own store, and one `ask` can be shared by several sessions.
-- Invalid questions (empty `key`, a `choice` without options or with duplicate option values, a non-finite `min`/`max`, `min > max`) throw a plain `Error`.
+- Invalid questions (empty `key`, a `choice` without options or with duplicate option values, a non-finite `min`/`max`, `min > max`, an unknown `approval.level`, a non-boolean `approval.secret`) throw a plain `Error`.
+- `approval` marks a question that only a human may answer (see [Human approval](#human-approval)).
 - Known limitation: statements nested in one `@if` share a statement index, so two nested actions on the same device asking the same `key` share one answer.
 
 ### Suggestions
@@ -251,12 +255,87 @@ const suggestAmbiance: Middleware = (ctx, next) => {
 
 - **`apply`**: may be async. Returning `[]` is a valid no-op (the answer succeeds with nothing executed). Equal operations on different devices run as one step; the same operation twice on one device stays two steps and both execute. `apply` must not return `read_property` actions or actions on devices missing from the context; `apply` throwing (or returning such actions) makes `executeCommand` reject.
 - **Follow-up checks**: a follow-up skips static validation and intent filtering, so `apply` must return actions the devices support; failures show up as device failures. A follow-up that ends in `error` opens no suggestions.
-- **Questions**: `text_input`, `number_input` and `choice`, validated like `ask()` answers (an invalid question throws, with a `suggest():` message prefix).
+- **Questions**: `text_input`, `number_input` and `choice`, validated like `ask()` answers (an invalid question throws, with a `suggest():` message prefix). `suggest()` does not support `approval` and throws if the question carries it: guard the follow-up with `ask()` or an approval middleware.
 - **Targets**: only devices whose action was accepted by the driver are targeted; if none were, no suggestion opens. One suggestion per statement and `key`.
 - **Lifetime**: suggestions open only when the run ends in `success` (`result.suggestions` lists all open ones, `session.suggestions` stores them as plain JSON with device ids). Once the open set is empty, `session.suggestions` is removed. They are cleared when a new `run_program` / `execute_action` / `execute_statement` starts and by `cancel_execution`. Answering one removes only that one and appends the suggestions of its follow-up.
 - **Answering**: `executeCommand({ kind: 'answer_suggestion', suggestionId, response }, ctx)` with `response` = `{ type: 'text_input', text }`, `{ type: 'number_input', value }` or `{ type: 'choice', value }`. The follow-up runs through the middleware pipeline (it may pause and resume) and its executed entries carry `origin: { suggestionId }`.
 - **Error codes**: `suggestion_not_found` (unknown, answered or dropped id), `suggestion_unavailable` (its definition is not defined in this runtime), plus `interaction_pending`, `interaction_type_mismatch` and `invalid_response` (retryable; the suggestion stays open).
 - **Registry**: definitions are registered by name, process-wide. Redefining a name with the same `apply` returns the same definition; with a different `apply` it throws. The session stores only the name, so a suggestion survives serialization as long as the name is defined when answered.
+
+## Human approval
+
+Some interactions must be answered by the user, not by whoever drives the VM (an AI agent, for example). The VM only **marks** them: it does not know who sends the `UserResponse`. The host **enforces** the mark: when `interaction.approval` is set, it must get the answer from a human through a channel the caller does not control, and never forward the caller's own answer. [`@opennest/mcp`](../mcp/README.md#approval) is such a host.
+
+### Assurance levels
+
+`interaction.approval.level` is the weakest proof the host may accept. From weakest to strongest (`ASSURANCE_LEVELS`):
+
+| Level | Meaning |
+|---|---|
+| `client_elicitation` | Answered by the user in the client's own UI |
+| `out_of_band_code` | Answered through a separate channel, such as a one-time code or a button on the user's phone |
+| `device_signature` | Signed by a paired approver device (no channel in this repository provides it yet) |
+
+`isAssuranceLevel(value)`, `compareAssurance(a, b)` and `strongestLevel(levels)` (throws on an empty list) work with them.
+
+### `ApprovalRequirement`
+
+`confirmation`, `text_input`, `number_input` and `choice` interactions accept an optional `approval`:
+
+```ts
+interface ApprovalRequirement {
+  level: AssuranceLevel
+  secret?: boolean
+  subject: ApprovalSubject
+}
+```
+
+`subject` is what the user approves, built by the VM from the planned actions or the question. Show it rather than free text:
+
+- `{ kind: 'actions', actions }`: each with `deviceId`, `deviceName`, `deviceType`, `room`, `owners`, `operation`, `name` (property or method) and, when relevant, `value` or `args` as strings. `toSubjectAction(action)` builds one from a `PlannedAction`.
+- `{ kind: 'question', key, type, message, min?, max?, options? }`.
+
+### `createApprovalMiddleware`
+
+```ts
+import { createApprovalMiddleware, executeCommand } from '@opennest/vm'
+
+const approveLocks = createApprovalMiddleware({
+  requireApproval: action =>
+    action.device.type === 'lock' && action.kind !== 'read_property'
+      ? 'out_of_band_code'
+      : false,
+  message: actions => `Approve ${actions.length} action(s)?`, // optional
+})
+
+const result = await executeCommand(
+  { kind: 'run_program', program },
+  { devices, session, middleware: [approveLocks] },
+)
+// result.interaction: { type: 'confirmation', message, approval: { level, subject } }
+```
+
+`requireApproval(action)` returns the level an action needs, or `false`. It is called several times for the same action, so keep it free of side effects.
+
+- **One approval per statement batch**: the first sensitive action pauses with a single `confirmation` covering every sensitive action of the statement (for example all the targets of an `@all` variable), at the strongest of their levels. `{ confirmed: false }` stops the program with an error before any action of the statement is sent; earlier statements stay executed.
+- **Scope of a decision**: it is reused only within the same program run, under the same top-level statement, for the same actions with the same values and levels. A different value or level asks again. Identical statements in the body of one `@if` share the decision.
+- **Order**: put it last in the chain. A later middleware could replace an action after it was approved. An earlier one that replaces or expands actions causes extra approvals, and the subject can then list planned actions that will not run.
+- Resuming replays the whole top-level statement, so in an `@if` body, writes already sent before the pause are sent again.
+
+### `ask()` with `approval`
+
+```ts
+const code = ask(ctx, {
+  key: 'guest_count',
+  type: 'number_input',
+  message: 'How many guests are you letting in?',
+  approval: { level: 'client_elicitation' },
+})
+```
+
+`approval` takes `level` and an optional `secret`. The interaction then carries the requirement, with a `question` subject. Answers are replayed like other `ask()` answers, but only to a question of the same level.
+
+`secret: true` marks a value (such as a PIN) that must not pass through the caller: an invalid answer's error message never repeats the received value. The flag does nothing else in the VM; protecting the answer is up to the host (`@opennest/mcp` currently refuses every secret question).
 
 ## Pre-execution validation
 
@@ -393,6 +472,7 @@ if (result.status === 'interrupted') {
 - **Conditions** — `@if`/`@else`/`@endif` with `&` (AND) and `|` (OR)
 - **Pre-validation** — static program validation before execution
 - **Middleware** — composable chain for confirmation, blocking, skipping, expansion, questions and suggestions
+- **Human approval** — interactions that only a human may answer, with assurance levels
 - **State verification** — per-action outcome separating execution from state convergence
 - **Execution tracing** — deterministic event-bus-based trace tree
 - **Cooperative stop** — via `@opennest/vm/effect`

@@ -511,6 +511,8 @@ heuristic.
 | `DeviceRegistry` | class | YAML → Device factory |
 | `MockDriver` | class | In-memory mock driver |
 | `HADriver` | class | Home Assistant driver (REST + websocket) |
+| `HAWebSocketClient`, `toHaWsUrl` | class, function | Home Assistant websocket client, and base URL → websocket URL |
+| `HAIncomingMessage` | type | A message received by `HAWebSocketClient.subscribe` listeners |
 | `extractPromptDefinitions` | function | Inventory → `PromptDefinitions` (used by `getPromptDefinitions()`) |
 | `DeviceDriver`, `DriverRuntimeContext` | types | Driver interface and per-call runtime context |
 | `PromptDefinitions` | type | Device types, rooms, owners and tags for prompt generation |

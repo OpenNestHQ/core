@@ -17,7 +17,7 @@ No root `src/` — all code lives in `packages/`. Monorepo managed with **pnpm w
 | `packages/vm` | `@opennest/vm` | interpreter: `executeCommand()`, resolution, middleware, interactions, validation, tracing, verification; also `@opennest/vm/effect` | `lang-core`, `devices` (+ `effect`) |
 | `packages/vm-opentelemetry` | `@opennest/vm-opentelemetry` | OpenTelemetry trace sink for the VM `ExecutionTrace` | `@opentelemetry/api` (peer: `vm`, types only) |
 | `packages/sdk` | `@opennest/sdk` | Deterministic execution facade (`OpenNestClient`) over parser + devices + VM | `lang-core`, `devices`, `vm` |
-| `packages/mcp` | `@opennest/mcp` | Stdio MCP server exposing the runtime (HomeDSL execution, interactions, suggestions, session) to AI agents | `sdk`, `vm`, `devices` |
+| `packages/mcp` | `@opennest/mcp` | Stdio MCP server exposing the runtime (HomeDSL execution, interactions, suggestions, human approval, session) to AI agents | `sdk`, `vm`, `devices` (+ `js-yaml`) |
 | `examples/playground` | `@opennest/playground` | Interactive TUI/REPL demo with 14 mock devices | `sdk` |
 
 Cross-package runtime and peer deps use `"workspace:^"` in package.json (devDependencies may use `"workspace:*"`), resolved by pnpm and published as `^x.y.z`.
@@ -150,6 +150,7 @@ Key flags:
 - **Parser**: `parseHomeDSL(source: string) → ParseResult` in `packages/lang-core/src/parser/parser.ts`.
 - **Prompt**: `new OpenNestPrompt(devices, rooms, owners?, tags?).prompt(options?)` in `packages/lang-core/src/prompt/generator.ts` (defaults: `DEFAULT_DEVICES`, `DEFAULT_ROOMS`, `DEFAULT_OWNERS`, `DEFAULT_TAGS`). `OpenNestClient.buildPrompt()` wraps it.
 - **Registry**: `DeviceRegistry.fromYaml(path: string)` (reads the inventory from a YAML **file path**) in `packages/devices/src/registry.ts`.
+- **HA websocket client**: `@opennest/devices` also exports `HAWebSocketClient`, `toHaWsUrl` and the `HAIncomingMessage` type (used by the MCP approval channel).
 - **AST Builders**: `buildProgram()`, `buildAction()`, `buildAssignment()`, `buildQuery()`, `buildIncrement()`, `buildRoomSelector()`, `buildOwnerSelector()`, `buildTagSelector()` in `packages/lang-core/src/ast/builders.ts`.
 - **SDK**: `OpenNestClient` in `packages/sdk/src/client.ts` — high-level facade (`parse`/`execute`/`runDsl`/`resume`/`cancel`/`getSession`) + `buildPrompt` + `analyze`. See `packages/sdk/README.md` for the full surface.
 
@@ -260,7 +261,7 @@ A composable middleware layer between statement resolution and device execution.
 **Key types** (`packages/vm/src/middleware/types.ts`):
 
 - `Middleware = (ctx: MiddlewareContext, next: () => Promise<PipelineOutcome>) => Promise<PipelineOutcome>` — Koa-style chain
-- `MiddlewareContext` — the action (mutable) + session + devices passed to each middleware
+- `MiddlewareContext` — the action (mutable) + session + devices passed to each middleware, plus `batch?`: all the planned actions of the statement, as planned before the middleware chain (replaced or expanded actions are not in it)
 - `PipelineOutcome` — final result after all middleware: `execute | blocked | skipped | paused`
 
 Flow control via signals (throw-based):
@@ -273,10 +274,20 @@ Flow control via signals (throw-based):
 Built-in middleware:
 - `noopMiddleware` — always calls `next()`, serves as template
 - `createConfirmationMiddleware(opts)` — pauses for confirmation on matching actions (configurable predicate + message)
+- `createApprovalMiddleware(opts)` — one `confirmation` per statement batch that only a human may answer (see "Approvals")
 
 Return-based alternatives to throwing (`packages/vm/src/middleware/outcomes.ts`): `block(reason)`, `skip(reason?)`, `pause(interaction, context?)` return a `PipelineOutcome` directly. `expand` stays signal-only (`ExpandSignal`). A middleware that throws anything else is a `MiddlewareError` internally (rethrown as the original error by Promise façades).
 
 `VMContext.middleware?: Middleware[]` wires middleware into execution.
+
+### Approvals
+
+Some interactions must be answered by the user, never by the agent driving the runtime. **The VM marks, the MCP server enforces.** User docs: [`packages/vm/README.md`](packages/vm/README.md#human-approval) and [`packages/mcp/README.md`](packages/mcp/README.md#approval).
+
+- **Mark (VM)**: `confirmation`, `text_input`, `number_input` and `choice` interactions may carry `approval: ApprovalRequirement` (`{ level, secret?, subject }`). Levels, weakest to strongest: `client_elicitation`, `out_of_band_code`, `device_signature`. The subject is built from planned actions or the question. Sources: `createApprovalMiddleware` (one approval per statement batch; decisions scoped to the program run, keyed by statement, actions, values and levels) and `ask()` with `approval`. `suggest()` rejects `approval`. The VM itself accepts any matching `UserResponse`.
+- **Enforce (MCP)**: `runtime.ts` never projects an interaction with `approval` to the agent and resumes it only from a human channel. Channels (`HumanApprovalChannel`) are tried strongest first, skipping weaker ones: Home Assistant notifications (`out_of_band_code`, code or actionable mode), then MCP elicitation (`client_elicitation` only; it trusts the client). The agent sees `waiting_for_approval` and can only relay a code or ask for a check (`respond { type: 'approval' }`).
+- **Fail-closed**: no path resolves an approval from an agent-supplied `confirmed` value; with no usable channel, or after a denial or expiry, the program does not go on. Codes and secrets never appear in a `ToolResult`, `get_session`, errors or logs. Secret questions are always refused (no channel can collect them yet).
+- **Policy**: the `approval` inventory section (`approval/policy.ts`), loaded by the CLI, which installs the middleware (`createOpenNestServer` does not). Defaults apply even without the section: `lock`, `door`, `garage_door`, `alarm`, `alarm_panel` need `out_of_band_code`, except reads and the `lock` / `close` / `arm*` actions. First matching rule wins; a rule without `level` never lowers a default; an explicit level (including `none`) wins.
 
 ### Pre-execution validation
 
@@ -402,6 +413,7 @@ packages/
         device-selection.ts # deviceSelectionHandler
         confirmation.ts  # confirmationHandler
         action-parameter.ts # actionParameterHandler (missing required action parameters)
+        approval.ts      # Assurance levels, ApprovalRequirement/ApprovalSubject, toSubjectAction()
         ask.ts           # createAsk() / AskStore — middleware questions (text_input, number_input, choice)
         input-answer.ts  # checkInputAnswer() — validates ask() answers
         input-handlers.ts # Handlers for text_input / number_input / choice
@@ -421,6 +433,8 @@ packages/
         noop.ts           # noopMiddleware
         outcomes.ts       # block()/skip()/pause() return-based outcome helpers
         confirmation.ts   # createConfirmationMiddleware() — pause-and-resume
+        approval.ts       # createApprovalMiddleware() — one human approval per statement batch
+        describe.ts       # Human-readable DSL values and action arguments
       trace/
         types.ts         # ExecutionNode, ExecutionTrace, NodeKind, NodeStatus
         events.ts        # VMEvent discriminated union (10 event types)
@@ -450,7 +464,15 @@ packages/
       cli.ts             # stdio entry point (bin): loads inventory, connects transport, clean shutdown
       server.ts          # createOpenNestServer() — registers tools/resources, single-flight queue
       tools.ts           # run_dsl / respond / answer_suggestion / cancel / get_session handlers
-      runtime.ts         # createGuardedRuntime() — pending guard, retry budget, executed scoping
+      runtime.ts         # createGuardedRuntime() — pending guard, retry budget, executed scoping, approvals
+      approval/
+        policy.ts        # `approval` inventory section: parseApprovalConfig(), levelFor()
+        channel.ts       # HumanApprovalChannel interface, request/ticket/check types
+        render.ts        # renderSubject() — the text shown to the person who approves
+        codes.ts         # CodeBook — hashed one-time 6-digit codes
+        homeassistant.ts # Home Assistant channel (code and actionable modes), action source
+        push.ts          # PushBook — requests waiting for an Approve/Deny tap
+        elicitation.ts   # MCP elicitation forms and answers
       result.ts          # ToolResult envelope, InteractionPrompt projection, deviceFailures
       session.ts         # toSessionSummary() — sanitized session projection
       schemas.ts         # zod input schemas for the tools
