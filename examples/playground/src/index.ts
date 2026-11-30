@@ -12,7 +12,7 @@ async function main(): Promise<void> {
   }
 
   const telemetry = initTelemetry()
-  const registry = createPlaygroundRegistry()
+  const registry = await createPlaygroundRegistry()
 
   const confirmThermostat = createConfirmationMiddleware({
     requireConfirmation(action: PlannedAction) {

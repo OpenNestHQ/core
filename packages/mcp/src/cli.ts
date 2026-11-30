@@ -85,7 +85,7 @@ export async function runCli(
 
   let registry: DeviceRegistry
   try {
-    registry = DeviceRegistry.fromYaml(yamlPath)
+    registry = await DeviceRegistry.load(yamlPath)
   } catch (error) {
     throw new CliConfigError(
       `Failed to load inventory ${yamlPath}: ${(error as Error).message}`,

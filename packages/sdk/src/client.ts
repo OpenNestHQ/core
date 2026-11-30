@@ -91,7 +91,7 @@ export class OpenNestClient {
     const { DeviceRegistry } = await import(
       /* webpackIgnore: true */ '@opennest/devices'
     )
-    const registry = DeviceRegistry.fromYaml(path)
+    const registry = await DeviceRegistry.load(path)
     return new OpenNestClient({ devices: registry, ...options })
   }
 
