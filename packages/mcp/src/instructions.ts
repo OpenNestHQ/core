@@ -22,7 +22,7 @@ OpenNest executes HomeDSL programs against a smart-home runtime. You write HomeD
 # Error codes
 
 - \`parse_error\`: the program is not valid HomeDSL. Fix the syntax and call \`run_dsl\` again.
-- \`validation_error\`: unknown device, room, property or variable. Fix and retry.
+- \`validation_error\`: unknown device, room, property or variable, or a value that does not match the property type. Fix and retry.
 - \`execution_failed\`: the VM or runtime reported errors while executing. (A device driver rejecting a command is not this: see \`deviceFailures\` above.)
 - \`interaction_pending\`: \`run_dsl\` or \`answer_suggestion\` was called while a question is open. Use \`respond\` or \`cancel\`.
 - \`no_pending_interaction\`: \`respond\` was called with nothing to answer.

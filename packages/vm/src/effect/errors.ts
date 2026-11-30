@@ -13,6 +13,16 @@ export class MiddlewareError extends Data.TaggedError('MiddlewareError')<{
   readonly cause: unknown
 }> {}
 
+/**
+ * A property write whose value does not match the type the device declares.
+ * Raised before the write is sent; it fails the statement, not the run.
+ */
+export class PropertyValueError extends Data.TaggedError('PropertyValueError')<{
+  readonly deviceId: string
+  readonly property: string
+  readonly message: string
+}> {}
+
 export type VMInfraError = DriverError | MiddlewareError
 
 /** The original error, for Promise facades that rethrow what the driver threw. */

@@ -264,12 +264,31 @@ const suggestAmbiance: Middleware = (ctx, next) => {
 
 - device types and rooms exist in the inventory;
 - properties and actions are supported by the target devices;
+- written values match the property type declared in `driverConfig.properties.<name>` (see below);
 - `$it` is set before use;
 - `$variables` are defined before reference;
 - `@if` conditions don't contain ambiguous device references (except `@oneof` variables);
 - both `@if` and `@else` branches are valid.
 
 The interpreter runs it automatically at the start of a fresh execution (`session.cursor === 0`); a program with validation errors is not executed. Suggestion follow-ups skip it.
+
+### Property value types
+
+When a device declares a property `type`, assignments (`=`) and increments (`+=`) to it are checked and converted before reaching the driver:
+
+| Declared type | Accepted values | Sent to the driver |
+|---|---|---|
+| `boolean` | `on`, `off`, `true`, `false` (any case) | `true` / `false` |
+| `number` | numbers, within `range` if declared (for `+=`, the result must be in range) | the number |
+| `string` | quoted strings and bare identifiers, in `values` if declared | the text |
+
+Anything else is a validation error naming the device, the property, the expected type and the given value. Values that change at execution time (e.g. rewritten by a middleware, or an increment result) are checked with the same rule and fail the statement before the write is sent. Properties without a declared type are written as before.
+
+`values` membership is case-sensitive: with `values: [heat, cool]`, `mode = Heat` is rejected. Note that `on`/`off` are sent as the text `"on"`/`"off"` to a typed `string` property (e.g. `mode = off`).
+
+For an `@all` batch, a value rejected by any target device is a validation error. For a selection still to be made (an ambiguous selector, `@oneof`), the value is rejected only when no candidate accepts it, and the chosen device is checked at execution time.
+
+`@if` comparisons convert the literal the same way when the device declares the property type: `mode? == off` on a string property compares with the text `"off"`, `locked? == true` on a boolean property with `true`. Without a declared type, a power literal compares as text with a string value, and `true`/`false` (any case) as booleans with a boolean value.
 
 ## State verification
 
