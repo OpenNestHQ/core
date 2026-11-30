@@ -81,8 +81,16 @@ export class DeviceRegistry {
   constructor(inventory: InventoryYaml, options: DeviceRegistryOptions = {}) {
     this.inventory = inventory
     this.available = buildDriverTable(options.plugins ?? [])
-    this.initDrivers(inventory)
-    this.initDevices(inventory)
+    try {
+      this.initDrivers(inventory)
+      this.initDevices(inventory)
+    } catch (error) {
+      // Nobody gets this registry to close: release the drivers already
+      // created (an open websocket would keep the process alive), then
+      // rethrow the original error.
+      this.close().catch(() => {})
+      throw error
+    }
   }
 
   getDevices(): Device[] {

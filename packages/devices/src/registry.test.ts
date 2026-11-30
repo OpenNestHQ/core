@@ -330,6 +330,75 @@ devices:
     })
   })
 
+  describe('failed construction', () => {
+    function pluginWith(driver: MockDriver): OpenNestPlugin {
+      return fakePlugin([{ name: 'fake', create: () => driver }])
+    }
+
+    it('closes the drivers already created when a later driver is unknown', async () => {
+      const driver = new MockDriver()
+      const close = vi.spyOn(driver, 'close')
+      const inventory = inventoryWith('fake')
+      inventory.drivers['zigbee'] = {}
+
+      expect(
+        () => new DeviceRegistry(inventory, { plugins: [pluginWith(driver)] }),
+      ).toThrow(/Unknown driver: "zigbee"/)
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+    })
+
+    it('closes the drivers when a device config is rejected', async () => {
+      const driver = Object.assign(new MockDriver(), {
+        validateDeviceConfig: () => {
+          throw new Error('bad binding')
+        },
+      })
+      const close = vi.spyOn(driver, 'close')
+
+      expect(
+        () =>
+          new DeviceRegistry(inventoryWith('fake'), {
+            plugins: [pluginWith(driver)],
+          }),
+      ).toThrow('bad binding')
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+    })
+
+    it('keeps the original error when closing a driver fails', async () => {
+      const driver = new MockDriver()
+      const close = vi
+        .spyOn(driver, 'close')
+        .mockRejectedValue(new Error('close failed'))
+      const inventory = inventoryWith('fake')
+      inventory.drivers['zigbee'] = {}
+
+      expect(
+        () => new DeviceRegistry(inventory, { plugins: [pluginWith(driver)] }),
+      ).toThrow(/Unknown driver: "zigbee"/)
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+      // Let the rejected close() settle: an unhandled rejection fails the run.
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    it('load closes the drivers when the inventory is rejected', async () => {
+      const driver = new MockDriver()
+      const close = vi.spyOn(driver, 'close')
+      const path = writeTempYaml(`
+drivers:
+  fake: {}
+  zigbee: {}
+rooms: [living_room]
+devices: []
+`)
+
+      const error = await rejected(
+        DeviceRegistry.load(path, { plugins: [pluginWith(driver)] }),
+      )
+      expect((error as Error).message).toMatch(/Unknown driver: "zigbee"/)
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+    })
+  })
+
   describe('plugins', () => {
     it('builds devices from a plugin passed in options', async () => {
       const registry = new DeviceRegistry(inventoryWith('fake'), {
