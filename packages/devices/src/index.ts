@@ -15,7 +15,6 @@ export type {
 export type { DeviceDriver, DriverRuntimeContext } from './drivers/interface.js'
 
 export { MockDriver } from './drivers/mock.js'
-export { HADriver } from './drivers/homeassistant.js'
 export { DeviceRegistry } from './registry.js'
 export type { DeviceRegistryOptions } from './registry.js'
 export { PLUGIN_API_VERSION } from './plugins/types.js'

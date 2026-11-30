@@ -1,11 +1,17 @@
 # Example Home Assistant inventory using the declarative binding format.
 #
 # Every property and action below is written in the strategy format and must
-# pass the driver's load-time validation (src/drivers/ha/validate.ts). The
-# test src/drivers/ha/examples.test.ts pins this file to that validation,
-# together with every `yaml` snippet of the package README — which documents
-# the full format reference (get/set/action strategies, value contracts,
-# websocket semantics and flat-format migration).
+# pass the driver's load-time validation (src/ha/validate.ts). The test
+# src/ha/examples.test.ts pins this file to that validation, together with
+# every `yaml` snippet of the package README — which documents the full
+# format reference (get/set/action strategies, value contracts, websocket
+# semantics and flat-format migration).
+#
+# `plugins:` makes `DeviceRegistry.load` import the plugin providing the
+# `homeassistant` driver (install @opennest/plugin-homeassistant first).
+
+plugins:
+  - '@opennest/plugin-homeassistant'
 
 drivers:
   homeassistant:

@@ -1,0 +1,34 @@
+import type { OpenNestPlugin } from '@opennest/devices'
+import { HA_CONFIG_SCHEMA } from './config-schema.js'
+import { HADriver } from './homeassistant.js'
+
+const plugin = {
+  apiVersion: 1,
+  name: '@opennest/plugin-homeassistant',
+  drivers: [
+    {
+      name: 'homeassistant',
+      create: () => new HADriver(),
+      configSchema: HA_CONFIG_SCHEMA,
+    },
+  ],
+} satisfies OpenNestPlugin
+
+export default plugin
+
+export { HA_CONFIG_SCHEMA } from './config-schema.js'
+export {
+  HADriver,
+  STATE_CACHE_TTL_MS,
+  EVENT_VERIFY_TIMEOUT_MS,
+} from './homeassistant.js'
+export { validateDeviceBindings } from './ha/validate.js'
+export { HAWsAuthError } from './ha/ws.js'
+export type {
+  HARawPropertyConfig,
+  HARawActionConfig,
+  HABinding,
+  HAGetStrategy,
+  HASetStrategy,
+  HAActionStrategy,
+} from './ha/binding.js'

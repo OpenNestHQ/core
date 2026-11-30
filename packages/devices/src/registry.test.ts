@@ -315,127 +315,6 @@ devices:
     })
   })
 
-  describe('HA binding validation at load', () => {
-    const HA_YAML_HEADER = `
-drivers:
-  homeassistant:
-    url: http://ha.local:8123
-    token: test-token
-
-rooms:
-  - living_room
-`
-
-    it('should throw at load on an invalid new format binding', async () => {
-      const yaml = `${HA_YAML_HEADER}
-devices:
-  - id: ha_switch
-    type: switch
-    room: living_room
-    name: HA Switch
-    driver: homeassistant
-    properties:
-      power:
-        type: boolean
-        entity: switch.living_room
-        get:
-          kind: levitate
-    actions: []
-`
-      const path = writeTempYaml(yaml)
-      await expect(DeviceRegistry.load(path)).rejects.toThrow(
-        /Invalid HA binding for device "ha_switch", property "power": unknown get kind "levitate"/,
-      )
-    })
-
-    it('should throw at load on an orphan action placeholder', async () => {
-      const yaml = `${HA_YAML_HEADER}
-devices:
-  - id: ha_thermostat
-    type: thermostat
-    room: living_room
-    name: HA Thermostat
-    driver: homeassistant
-    properties:
-      power:
-        type: boolean
-        entity: switch.living_room
-    actions:
-      boost:
-        kind: script
-        script: script.boost
-        fields:
-          minutes: $minuts
-        parameters:
-          - name: minutes
-            type: number
-`
-      const path = writeTempYaml(yaml)
-      await expect(DeviceRegistry.load(path)).rejects.toThrow(
-        /device "ha_thermostat", action "boost".*orphan placeholder "\$minuts"/,
-      )
-    })
-
-    it('should load a registry with valid new format bindings', async () => {
-      const yaml = `${HA_YAML_HEADER}
-devices:
-  - id: ha_switch
-    type: switch
-    room: living_room
-    name: HA Switch
-    driver: homeassistant
-    properties:
-      power:
-        type: boolean
-        entity: switch.living_room
-        get:
-          kind: state
-        set:
-          kind: inferred
-      away:
-        set:
-          kind: script
-          script: script.set_away
-          fields:
-            mode: $value
-    actions:
-      boost:
-        kind: script
-        script: script.boost
-        fields:
-          minutes: $minutes
-        parameters:
-          - name: minutes
-            type: number
-`
-      const path = writeTempYaml(yaml)
-      const registry = await DeviceRegistry.load(path)
-      expect(registry.getDevice('ha_switch')).toBeDefined()
-    })
-
-    it('should not validate old flat format bindings at load', async () => {
-      const yaml = `${HA_YAML_HEADER}
-devices:
-  - id: ha_switch
-    type: switch
-    room: living_room
-    name: HA Switch
-    driver: homeassistant
-    properties:
-      power:
-        type: boolean
-        entity: switch.living_room
-        set_service: bad_format_no_dot
-    actions:
-      play:
-        service: media_player.media_play
-`
-      const path = writeTempYaml(yaml)
-      await expect(DeviceRegistry.load(path)).resolves.toBeInstanceOf(
-        DeviceRegistry,
-      )
-    })
-  })
   describe('plugins', () => {
     it('builds devices from a plugin passed in options', async () => {
       const registry = new DeviceRegistry(inventoryWith('fake'), {
@@ -614,6 +493,24 @@ devices: []
       expect(error).not.toBeInstanceOf(PluginLoadError)
       expect((error as Error).message).toMatch(/Unknown driver: "zigbee"/)
       expect((error as Error).message).toContain('Available: mock')
+    })
+
+    it('names @opennest/plugin-homeassistant when homeassistant is not provided', async () => {
+      const path = writeTempYaml(`
+drivers:
+  homeassistant:
+    url: http://homeassistant.local:8123
+    token: test-token
+rooms: []
+devices: []
+`)
+      const error = await rejected(DeviceRegistry.load(path))
+      expect((error as Error).message).toMatch(
+        /Unknown driver: "homeassistant"/,
+      )
+      expect((error as Error).message).toContain(
+        'npm install @opennest/plugin-homeassistant',
+      )
     })
 
     it('exposes config schemas of every available driver', () => {

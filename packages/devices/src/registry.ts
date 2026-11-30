@@ -4,7 +4,6 @@ import yaml from 'js-yaml'
 import type { InventoryYaml, Device, DeviceEntry } from './types.js'
 import type { DeviceDriver } from './drivers/interface.js'
 import { MockDriver } from './drivers/mock.js'
-import { HADriver } from './drivers/homeassistant.js'
 import { extractPromptDefinitions } from './prompt.js'
 import type { PromptDefinitions } from './prompt.js'
 import { assertDriver, assertPlugin } from './plugins/check.js'
@@ -45,7 +44,6 @@ const BUILT_IN_DRIVERS: ReadonlyArray<[string, Omit<DriverSource, 'source'>]> =
         },
       },
     ],
-    ['homeassistant', { create: () => new HADriver() }],
   ]
 
 export class DeviceRegistry {

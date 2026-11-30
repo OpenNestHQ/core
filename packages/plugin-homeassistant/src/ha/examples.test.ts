@@ -8,7 +8,7 @@ import { isRecord, validateDeviceBindings } from './validate.js'
 // inventory and the yaml snippets of the package README. Both must satisfy
 // the load-time validation, so they cannot drift from the implemented
 // semantics.
-const PACKAGE_ROOT = new URL('../../../', import.meta.url)
+const PACKAGE_ROOT = new URL('../../', import.meta.url)
 const INVENTORY_URL = new URL('examples/inventory.ha.yaml', PACKAGE_ROOT)
 const README_URL = new URL('README.md', PACKAGE_ROOT)
 
