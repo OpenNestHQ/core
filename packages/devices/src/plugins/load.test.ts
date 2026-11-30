@@ -1,0 +1,104 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { PluginLoadError } from './errors.js'
+import { loadPluginEntries } from './load.js'
+
+let yamlDir: string
+
+beforeEach(() => {
+  yamlDir = mkdtempSync(join(tmpdir(), 'opennest-plugins-'))
+})
+
+afterEach(() => {
+  rmSync(yamlDir, { recursive: true, force: true })
+})
+
+function writeModule(file: string, source: string): void {
+  writeFileSync(join(yamlDir, file), source)
+}
+
+function writePlugin(file: string, name: string): void {
+  writeModule(file, `export default { apiVersion: 1, name: '${name}' }\n`)
+}
+
+function load(entries: string[], skipNames: string[] = []) {
+  return loadPluginEntries(entries, yamlDir, new Set(skipNames))
+}
+
+async function rejection(entry: string): Promise<PluginLoadError> {
+  const error: unknown = await load([entry]).then(
+    () => undefined,
+    (reason: unknown) => reason,
+  )
+  expect(error).toBeInstanceOf(PluginLoadError)
+  return error as PluginLoadError
+}
+
+describe('loadPluginEntries', () => {
+  it('imports the default export of a resolved plugin', async () => {
+    writePlugin('p.mjs', '@acme/p')
+    await expect(load(['./p.mjs'])).resolves.toEqual([
+      { apiVersion: 1, name: '@acme/p' },
+    ])
+  })
+
+  it('keeps the order of the entries', async () => {
+    writePlugin('b.mjs', 'b')
+    writePlugin('a.mjs', 'a')
+    const plugins = await load(['./b.mjs', './a.mjs'])
+    expect(plugins.map(p => p.name)).toEqual(['b', 'a'])
+  })
+
+  it('rejects a module without default export', async () => {
+    writeModule('named-only.mjs', 'export const apiVersion = 1\n')
+    const error = await rejection('./named-only.mjs')
+    expect(error.message).toContain('./named-only.mjs')
+  })
+
+  it('wraps an import failure in PluginLoadError with the cause', async () => {
+    writeModule('broken.mjs', "throw new Error('boom')\n")
+    const error = await rejection('./broken.mjs')
+    expect(error.message).toContain('./broken.mjs')
+    expect(error.message).toContain('boom')
+    expect(error.cause).toBeInstanceOf(Error)
+    expect((error.cause as Error).message).toBe('boom')
+  })
+
+  it('lets a resolution failure through', async () => {
+    const error = await rejection('./missing.mjs')
+    expect(error.message).toContain('./missing.mjs')
+  })
+
+  it('does not resolve entries whose name is in skipNames', async () => {
+    await expect(
+      load(['@acme/not-installed'], ['@acme/not-installed']),
+    ).resolves.toEqual([])
+  })
+
+  it('loads identical entries once', async () => {
+    writePlugin('p.mjs', '@acme/p')
+    await expect(load(['./p.mjs', './p.mjs'])).resolves.toHaveLength(1)
+  })
+
+  it('passes coreDir on to the resolution', async () => {
+    const dir = join(yamlDir, 'core', 'node_modules', 'acme-plugin')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'acme-plugin', exports: './index.mjs' }),
+    )
+    writeFileSync(
+      join(dir, 'index.mjs'),
+      "export default { apiVersion: 1, name: 'acme-plugin' }\n",
+    )
+    const plugins = await loadPluginEntries(
+      ['acme-plugin'],
+      join(yamlDir, 'home'),
+      new Set(),
+      join(yamlDir, 'core', 'dist'),
+    )
+    expect(plugins.map(p => p.name)).toEqual(['acme-plugin'])
+  })
+})
