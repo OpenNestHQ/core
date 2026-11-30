@@ -44,7 +44,7 @@ const client = new OpenNestClient({ devices }) // Device[] or DeviceRegistry
 ```
 
 A client can also be built from a YAML inventory file (the same format consumed by
-`DeviceRegistry.fromYaml`):
+`DeviceRegistry.load`):
 
 ```ts
 const client = await OpenNestClient.fromYaml('./inventory.yaml', {
@@ -54,9 +54,28 @@ const client = await OpenNestClient.fromYaml('./inventory.yaml', {
 ```
 
 The extra options are `OpenNestClientFromYamlOptions`, i.e. the usual
-`OpenNestClientOptions` minus `devices`. `fromYaml` takes a file **path** and
-reads it synchronously with `readFileSync`, so it is Node-only and not
-available in the browser bundle.
+`OpenNestClientOptions` minus `devices`, plus `plugins`. `fromYaml` takes a file
+**path** and loads it with the async `DeviceRegistry.load`, which reads the file
+and imports plugins from disk, so it is Node-only and not available in the
+browser bundle.
+
+#### Plugins
+
+The core only ships the `mock` driver; other drivers come from plugins.
+`fromYaml` imports the ones listed under `plugins:` in the inventory (package
+names or paths). You can also pass plugin objects in code with the `plugins`
+option, which is forwarded to `DeviceRegistry.load`; a plugin passed this way
+wins over a `plugins:` entry with the same name, which is then not imported.
+
+```ts
+import { OpenNestClient } from '@opennest/sdk'
+import homeAssistant from '@opennest/plugin-homeassistant'
+
+const client = await OpenNestClient.fromYaml('./inventory.yaml', {
+  plugins: [homeAssistant],
+})
+await client.whenReady()
+```
 
 | Method                                 | Description                                                                                                  |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -291,4 +310,4 @@ when a new run starts and by `cancel()`.
 | `createAsk`, `createConfirmationMiddleware`, `defineSuggestion`, `DefaultVMEventBus` | values | Re-exported from `@opennest/vm`                                  |
 | `Device`, `Session`, `VMResult`, `VMError`, `VMStatus`, `UserInteraction`, `UserResponse`, `DeviceSelectionInteraction`, `Middleware`, `VMEventBus`, `VMEvent`, `ExecutedStatement`, `StateChange`, `PlannedAction`, `AskQuestion`, `AskScope`, `AskAnswer`, `AskFn`, `SuggestionQuestion`, `SuggestionAnswer`, `SuggestionApply`, `SuggestionDefinition`, `SuggestionResponse`, `JsonValue` | types | Re-exported from `@opennest/vm`                                  |
 | `Program`, `ParseErrorInfo`, `PromptOptions`                               | types    | Re-exported from `@opennest/lang-core`                           |
-| `DeviceRegistry`, `PromptDefinitions`                                      | types    | Re-exported from `@opennest/devices`                             |
+| `DeviceRegistry`, `OpenNestPlugin`, `PromptDefinitions`                    | types    | Re-exported from `@opennest/devices`                             |

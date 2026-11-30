@@ -55,6 +55,20 @@ describe('runCli', () => {
     expect(error).toBeInstanceOf(CliConfigError)
     expect((error as Error).message).toContain(path)
   })
+
+  it('reports a missing homeassistant plugin with the install command', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opennest-mcp-'))
+    const path = join(dir, 'inventory.yaml')
+    writeFileSync(
+      path,
+      "drivers: {homeassistant: {url: 'http://127.0.0.1:1', token: t}}\ndevices: []\nrooms: []\n",
+    )
+    const error = await runCli({ OPENNEST_YAML: path }).catch(e => e)
+    expect(error).toBeInstanceOf(CliConfigError)
+    expect((error as Error).message).toContain(
+      'npx -p @opennest/mcp -p @opennest/plugin-homeassistant opennest-mcp',
+    )
+  })
 })
 
 describe('toDeviceEntries', () => {

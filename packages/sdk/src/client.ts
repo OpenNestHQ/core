@@ -4,7 +4,11 @@ import type {
   ParseErrorInfo,
   PromptOptions,
 } from '@opennest/lang-core'
-import type { DeviceRegistry, PromptDefinitions } from '@opennest/devices'
+import type {
+  DeviceRegistry,
+  OpenNestPlugin,
+  PromptDefinitions,
+} from '@opennest/devices'
 import {
   executeCommand,
   createSession,
@@ -46,7 +50,10 @@ export interface OpenNestClientOptions {
 export type OpenNestClientFromYamlOptions = Omit<
   OpenNestClientOptions,
   'devices'
->
+> & {
+  /** Passed to `DeviceRegistry.load`. */
+  plugins?: readonly OpenNestPlugin[]
+}
 
 export interface DSLFeedback {
   program: Program | null
@@ -91,8 +98,12 @@ export class OpenNestClient {
     const { DeviceRegistry } = await import(
       /* webpackIgnore: true */ '@opennest/devices'
     )
-    const registry = await DeviceRegistry.load(path)
-    return new OpenNestClient({ devices: registry, ...options })
+    const { plugins, ...clientOptions } = options
+    const registry = await DeviceRegistry.load(
+      path,
+      plugins !== undefined ? { plugins } : {},
+    )
+    return new OpenNestClient({ devices: registry, ...clientOptions })
   }
 
   parse(dsl: string): Program {

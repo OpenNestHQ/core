@@ -46,7 +46,49 @@ Typical MCP client entry:
 | `OPENNEST_YAML`               | `opennest.yaml` | Path to the device inventory (relative to the working directory).                              |
 | `OPENNEST_MAX_FAILED_RESUMES` | `2`             | Invalid answers tolerated before giving up: per pending interaction (`respond`, then it is cancelled) and per suggestion (`answer_suggestion`, then only that suggestion is dismissed). Integer >= 1. |
 
-The inventory is loaded once at startup. If it is missing, unreadable or invalid, the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr.
+The inventory is loaded once at startup. If it is missing, unreadable or invalid, or if one of its plugins cannot be loaded, the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr.
+
+## Home Assistant
+
+The server only ships the `mock` driver. The `homeassistant` driver comes from the [`@opennest/plugin-homeassistant`](../plugin-homeassistant/README.md) plugin: list it under `plugins:` in the inventory and configure it under `drivers:`.
+
+```yaml
+plugins:
+  - '@opennest/plugin-homeassistant'
+
+drivers:
+  homeassistant:
+    url: http://homeassistant.local:8123
+    token: <long-lived access token>
+```
+
+The rest of the inventory (`rooms`, `devices`) and the device bindings are described in the [plugin README](../plugin-homeassistant/README.md#home-assistant-driver).
+
+Have `npx` fetch the plugin together with the server:
+
+```json
+{
+  "mcpServers": {
+    "opennest": {
+      "command": "npx",
+      "args": ["-y", "-p", "@opennest/mcp", "-p", "@opennest/plugin-homeassistant", "opennest-mcp"],
+      "env": { "OPENNEST_YAML": "/absolute/path/to/opennest.yaml" }
+    }
+  }
+}
+```
+
+Installing the plugin next to the inventory also works, either in a project located in the YAML directory (or one of its parents):
+
+```bash
+npm install @opennest/plugin-homeassistant
+```
+
+or, without a project, into `.opennest/plugins/` next to the YAML file (run the command from the directory containing the YAML file):
+
+```bash
+npm install --prefix .opennest/plugins @opennest/plugin-homeassistant
+```
 
 ## Tools
 
