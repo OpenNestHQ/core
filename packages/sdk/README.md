@@ -65,7 +65,11 @@ The core only ships the `mock` driver; other drivers come from plugins.
 `fromYaml` imports the ones listed under `plugins:` in the inventory (package
 names or paths). You can also pass plugin objects in code with the `plugins`
 option, which is forwarded to `DeviceRegistry.load`; a plugin passed this way
-wins over a `plugins:` entry with the same name, which is then not imported.
+wins over a package-name entry in `plugins:` equal to its `name`, which is then
+not imported (a path entry is always imported).
+
+The example below needs
+[`@opennest/plugin-homeassistant`](../plugin-homeassistant/README.md) installed.
 
 ```ts
 import { OpenNestClient } from '@opennest/sdk'
