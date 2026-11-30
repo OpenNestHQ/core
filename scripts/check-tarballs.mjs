@@ -37,6 +37,23 @@ export const driver: DeviceDriver = new MockDriver()
 export const client: typeof OpenNestClient = OpenNestClient
 export const sink: typeof OpenTelemetryTraceSink = OpenTelemetryTraceSink
 `
+/** An inventory naming a plugin by package name; the URL is never reachable. */
+const PLUGIN_INVENTORY = `
+plugins: ['@opennest/plugin-homeassistant']
+drivers:
+  homeassistant:
+    url: 'http://127.0.0.1:1'
+    token: 'release-check'
+rooms: [living_room]
+devices: []
+`
+const PLUGIN_SOURCE = `
+import { DeviceRegistry } from '@opennest/devices'
+
+const r = await DeviceRegistry.load('inventory.yaml')
+if (r.getDriver('homeassistant')?.name !== 'homeassistant') process.exit(1)
+await r.close()
+`
 
 class CheckFailure extends Error {
   constructor(check, entries) {
@@ -239,6 +256,18 @@ function binProblems({ label, cwd }) {
   return [`${label}: opennest-mcp exited with 0 without an inventory file`]
 }
 
+/** Loads a plugin installed from its tarball, found from the YAML folder. */
+function pluginProblems({ label, cwd }) {
+  writeFileSync(join(cwd, 'inventory.yaml'), PLUGIN_INVENTORY)
+  writeFileSync(join(cwd, 'load-plugin.mjs'), PLUGIN_SOURCE)
+  return attempt(label, process.execPath, ['load-plugin.mjs'], {
+    cwd,
+    timeout: 30_000,
+    // A driver left connected must not outlive the timeout.
+    killSignal: 'SIGKILL',
+  })
+}
+
 function main(workDir) {
   const packed = PUBLISHED_PACKAGES.map(dir => pack(dir, workDir))
   check('tarball contents', packed, contentProblems)
@@ -280,6 +309,7 @@ function main(workDir) {
       cwd,
     }),
   )
+  check('plugin loading', [everything], pluginProblems)
   check('opennest-mcp bin', [everything], binProblems)
 }
 
