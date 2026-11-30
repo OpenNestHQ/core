@@ -63,7 +63,7 @@ export class DeviceRegistry {
   ): Promise<DeviceRegistry> {
     const absPath = resolve(path)
     const raw = await readFile(absPath, 'utf-8')
-    const inventory = yaml.load(raw) as InventoryYaml
+    const inventory = parseInventory(raw, absPath)
     const entries = checkPluginEntries(inventory.plugins, path)
     const codePlugins = options.plugins ?? []
     const loaded = await loadPluginEntries(
@@ -193,11 +193,15 @@ function buildDriverTable(
   for (const [name, entry] of BUILT_IN_DRIVERS) {
     add(name, { ...entry, source: BUILT_IN })
   }
-  for (const value of plugins) {
+  // The same object may be reached twice, e.g. passed in code and also listed
+  // by path in the YAML.
+  for (const value of new Set(plugins)) {
     const plugin = assertPlugin(value, 'options.plugins')
-    for (const { name, create, configSchema } of plugin.drivers ?? []) {
+    for (const entry of plugin.drivers ?? []) {
+      const { name, configSchema } = entry
       add(name, {
-        create,
+        // Called on the plugin's own entry, which `create` may use as `this`.
+        create: () => entry.create(),
         ...(configSchema !== undefined ? { configSchema } : {}),
         source: plugin.name,
       })
@@ -218,6 +222,18 @@ function createDriver(name: string, entry: DriverSource): DeviceDriver {
     )
   }
   return assertDriver(value, entry.source, name)
+}
+
+function parseInventory(raw: string, absPath: string): InventoryYaml {
+  const document = yaml.load(raw)
+  if (
+    typeof document !== 'object' ||
+    document === null ||
+    Array.isArray(document)
+  ) {
+    throw new Error(`Inventory ${absPath} must be a YAML mapping`)
+  }
+  return document as InventoryYaml
 }
 
 function checkPluginEntries(value: unknown, path: string): string[] {

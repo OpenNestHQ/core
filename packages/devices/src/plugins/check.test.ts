@@ -59,6 +59,14 @@ describe('assertPlugin', () => {
     )
   })
 
+  it('quotes a string apiVersion in the mismatch message', () => {
+    expect(
+      rejection(() => assertPlugin(plugin({ apiVersion: '1' }), source)),
+    ).toBe(
+      'plugin ./plugin.mjs has apiVersion "1", this version of @opennest/devices expects 1',
+    )
+  })
+
   it('reports the apiVersion before keys added by a newer version', () => {
     const value = plugin({ apiVersion: 2, middlewares: [] })
     expect(rejection(() => assertPlugin(value, source))).toContain('expects 1')

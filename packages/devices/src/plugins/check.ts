@@ -24,7 +24,7 @@ export function assertPlugin(value: unknown, source: string): OpenNestPlugin {
   // Checked first: a newer plugin may declare keys this version does not know.
   if (value['apiVersion'] !== PLUGIN_API_VERSION) {
     throw new PluginLoadError(
-      `plugin ${source} has apiVersion ${String(value['apiVersion'])}, this version of @opennest/devices expects ${PLUGIN_API_VERSION}`,
+      `plugin ${source} has apiVersion ${JSON.stringify(value['apiVersion'])}, this version of @opennest/devices expects ${PLUGIN_API_VERSION}`,
     )
   }
   const name = value['name']

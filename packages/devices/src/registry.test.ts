@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DeviceRegistry } from './registry.js'
 import { MockDriver } from './drivers/mock.js'
 import { PluginLoadError } from './plugins/errors.js'
@@ -187,6 +188,20 @@ describe('DeviceRegistry', () => {
       const registry = await DeviceRegistry.load(path)
 
       expect(registry.getDevice('nonexistent')).toBeUndefined()
+    })
+
+    it.each([
+      ['an empty file', ''],
+      ['a null document', 'null\n'],
+      ['a scalar document', 'just a string\n'],
+      ['a sequence document', '- mock\n'],
+    ])('should reject %s', async (_label, content) => {
+      const path = writeTempYaml(content)
+      const error = await rejected(DeviceRegistry.load(path))
+      expect(error).not.toBeInstanceOf(TypeError)
+      expect((error as Error).message).toBe(
+        `Inventory ${path} must be a YAML mapping`,
+      )
     })
 
     it('should throw for unknown driver name', async () => {
@@ -401,6 +416,46 @@ devices:
       expect((error as Error).message).toContain('@acme/fake')
       expect((error as Error).message).toContain('"fake"')
       expect((error as Error).cause).toBe(boom)
+    })
+
+    it('calls create() on the plugin entry, keeping its this', async () => {
+      const entry = {
+        name: 'fake',
+        opts: { power: true },
+        create() {
+          const driver = new MockDriver()
+          driver.seed('lamp', this.opts)
+          return driver
+        },
+      }
+      const registry = new DeviceRegistry(inventoryWith('fake'), {
+        plugins: [fakePlugin([entry])],
+      })
+      const lamp = registry.getDevice('lamp')!
+      expect(
+        await lamp.driver.getProperty(lamp.id, 'power', lamp.driverConfig),
+      ).toBe(true)
+    })
+
+    it('accepts the same plugin object passed twice', () => {
+      const plugin = fakePlugin()
+      const registry = new DeviceRegistry(inventoryWith('fake'), {
+        plugins: [plugin, plugin],
+      })
+      expect(registry.getDevice('lamp')).toBeDefined()
+    })
+
+    it('load accepts a plugin passed in code and listed by path in the YAML', async () => {
+      const file = join(tempDir, 'plugin.mjs')
+      writeFileSync(file, PLUGIN_MODULE)
+      const module = (await import(pathToFileURL(file).href)) as {
+        default: OpenNestPlugin
+      }
+      const registry = await DeviceRegistry.load(
+        writeTempYaml(FILE_DRIVER_YAML),
+        { plugins: [module.default] },
+      )
+      expect(registry.getDevice('lamp')!.driver.name).toBe('file')
     })
 
     it('rejects a created value that is not a driver', () => {
