@@ -31,6 +31,7 @@ await registry.close() // release driver resources
 ```
 
 Other methods: `getDevice(id)`, `getDriver(name)`, `getDriverSchemas()`,
+`getPluginProvenance()` (see [Provenance](#provenance)),
 `getPromptDefinitions()`.
 
 ### `DeviceDriver` interface
@@ -131,15 +132,13 @@ Other drivers come from plugins, e.g. the Home Assistant driver
 
 A plugin is a package (or a local file) whose default export provides
 drivers. List plugins under `plugins:` in the inventory; `DeviceRegistry.load`
-imports each entry, never resolved from the current directory: a path
-(`./`, `../`, `/`) is relative to the YAML file's directory, and a package
-name is looked up in `.opennest/plugins/node_modules/` next to the YAML file,
-then in the `node_modules/` folders from the YAML directory upwards, then
-from where `@opennest/devices` is installed:
+imports each entry. An entry is either a path (`./`, `../`, `/`), relative to
+the YAML file's directory, or a package name with an optional npm range
+(`name@range`):
 
 ```yaml
 plugins:
-  - '@opennest/plugin-homeassistant'
+  - '@opennest/plugin-homeassistant@^0.1.0'
   - ./my-plugin.mjs
 
 drivers:
@@ -148,9 +147,14 @@ drivers:
     token: <long-lived access token>
 ```
 
+`plugins:` imports and runs code, so **the inventory is equivalent to code**:
+protect it like a script.
+
 Or pass plugin objects in code with the `plugins` option (accepted by
-`load` and by the constructor; a code plugin wins over a `plugins:` entry
-with the same name, which is then not imported):
+`load` and by the constructor). A code plugin wins over a package-name entry
+naming it, which is then not imported: only the name is compared, the range is
+ignored and the code plugin's version is not checked. Path entries are always
+imported.
 
 ```ts
 import { DeviceRegistry } from '@opennest/devices'
@@ -160,6 +164,62 @@ const registry = await DeviceRegistry.load('./inventory.yaml', {
   plugins: [homeAssistant],
 })
 ```
+
+### Where package names are looked up
+
+In this order, `<yamlDir>` being the YAML file's directory:
+
+1. `<yamlDir>/.opennest/plugins/node_modules/<name>`;
+2. `<dir>/node_modules/<name>` from the YAML directory up to and including the
+   nearest directory holding a `package.json` (only the YAML directory when
+   none);
+3. `<devicesRoot>/node_modules/<name>` and `<X>/node_modules/<name>`, where
+   `<devicesRoot>` is the `@opennest/devices` package folder and
+   `<X>/node_modules` is the nearest `node_modules` directory containing it.
+
+Nothing else is searched, and never the current working directory. With a
+range, a copy whose `package.json` version does not satisfy it (or has no valid
+version) is skipped and the search goes on. If no copy is accepted, the
+`PluginLoadError` lists every folder tried and why each found copy was skipped.
+An invalid name or range is rejected before any plugin is imported.
+
+To install a plugin for one inventory, run from its directory:
+
+```bash
+npm install --prefix .opennest/plugins --ignore-scripts "<name>@<range>"
+```
+
+### Trust
+
+Like ssh with its key files, on POSIX systems a package-name copy is skipped
+when its `node_modules` directory, scope directory or package directory is
+writable by others (`o+w`), or owned by a user other than you or root. The rule
+does not apply to path entries, nor where user ids do not exist (Windows).
+
+The cost: a plugin in a directory owned by another uid is refused, for example
+a Docker bind mount read by a process running as root. Pass such a plugin in
+code instead.
+
+### Provenance
+
+`getPluginProvenance()` tells where each plugin of a registry comes from: code
+plugins first, then inventory plugins in `plugins:` order. The package prints
+nothing itself.
+
+```ts
+interface PluginProvenance {
+  name: string // the plugin's `name`
+  source: 'code' | 'inventory'
+  // Inventory plugins only:
+  entry?: string // the `plugins:` entry, as written
+  file?: string // the imported file
+  version?: string // from the `package.json` read, when there is one
+  // Copies found but skipped (version, trust); empty for code plugins.
+  skipped: { dir: string; reason: string }[]
+}
+```
+
+### Writing a plugin
 
 A plugin implements `OpenNestPlugin`:
 
@@ -193,6 +253,7 @@ known one).
 | `extractPromptDefinitions` | function | Inventory → `PromptDefinitions` (used by `getPromptDefinitions()`) |
 | `DeviceDriver`, `DriverRuntimeContext` | types | Driver interface and per-call runtime context |
 | `OpenNestPlugin`, `DriverPluginEntry`, `DeviceRegistryOptions` | types | Plugin contract and registry options |
+| `PluginProvenance`, `SkippedCandidate` | types | Result of `getPluginProvenance()` |
 | `PromptDefinitions` | type | Device types, rooms, owners and tags for prompt generation |
 | `Device`, `DeviceEntry`, `InventoryYaml` | types | Device and inventory types |
 | `DevicePropertyConfig`, `ActionParameterConfig`, `ActionEntryConfig`, `DriverGlobalConfig` | types | Inventory entry configs |

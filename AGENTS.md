@@ -13,7 +13,7 @@ No root `src/` — all code lives in `packages/`. Monorepo managed with **pnpm w
 | Package | npm name | Role | Depends on |
 |---|---|---|---|
 | `packages/lang-core` | `@opennest/lang-core` | Parser (HomeDSL → AST), prompt generator, AST builders | *none* |
-| `packages/devices` | `@opennest/devices` | Device registry, `DeviceDriver` interface, mock driver, plugin contract and loader | `lang-core` (types only) (+ `js-yaml`) |
+| `packages/devices` | `@opennest/devices` | Device registry, `DeviceDriver` interface, mock driver, plugin contract and loader | `lang-core` (types only) (+ `js-yaml`, `semver`) |
 | `packages/vm` | `@opennest/vm` | interpreter: `executeCommand()`, resolution, middleware, interactions, validation, tracing, verification; also `@opennest/vm/effect` | `lang-core`, `devices` (+ `effect`) |
 | `packages/vm-opentelemetry` | `@opennest/vm-opentelemetry` | OpenTelemetry trace sink for the VM `ExecutionTrace` | `@opentelemetry/api` (peer: `vm`, types only) |
 | `packages/sdk` | `@opennest/sdk` | Deterministic execution facade (`OpenNestClient`) over parser + devices + VM | `lang-core`, `devices`, `vm` |
@@ -94,7 +94,7 @@ All packages are **ESM-only** (`"type": "module"`) using **nodenext** module res
 
 Use `import type { ... }` for type-only imports — required by `verbatimModuleSyntax: true`.
 
-Every published package declares `exports` in its package.json, which blocks deep `dist/` imports: only the listed entry points can be imported. Most packages only expose their root. `@opennest/vm` has two entry points: `@opennest/vm` (Promise API) and `@opennest/vm/effect` (Effect API, see "Effect core"). `@opennest/devices` has two as well: `@opennest/devices` and `@opennest/devices/drivers/mock` (`MockDriver` alone, without Node built-ins, used by the web playground).
+Every published package declares `exports` in its package.json, which blocks deep `dist/` imports: only the listed entry points can be imported. Most packages only expose their root. `@opennest/vm` has two entry points: `@opennest/vm` (Promise API) and `@opennest/vm/effect` (Effect API, see "Effect core"). `@opennest/devices` has two as well: `@opennest/devices` and `@opennest/devices/drivers/mock` (`MockDriver` alone, without Node built-ins or `semver`, used by the web playground).
 
 The `effect` dependency (pinned `~4.1.5`, because the HA client's sync-send invariant relies on 4.1.5 internals) exists in `packages/vm` and `packages/plugin-homeassistant` **only** — `lang-core`, `devices`, `sdk`, `mcp` and `examples/*` must not depend on it.
 
@@ -204,8 +204,12 @@ Effect v4 (`effect@~4.1.5`) is an **internal** implementation detail of `vm` and
 
 Drivers other than the built-in `mock` come from plugins (`packages/devices/src/plugins/`). A plugin is the **default export** of a module, shaped as `OpenNestPlugin`: `{ apiVersion, name, drivers?: [{ name, create(), configSchema? }] }`. It is checked by shape, not `instanceof`; unknown top-level keys, an `apiVersion` other than `PLUGIN_API_VERSION` (`1`) and two sources providing the same driver name are rejected with `PluginLoadError`.
 
-- **From the YAML**: `plugins:` lists package names or paths. `DeviceRegistry.load` imports them. Paths (`./`, `../`, `/`) are relative to the YAML file. A package name is resolved in `<yamlDir>/.opennest/plugins/node_modules`, then in `node_modules` walking up from the YAML folder, then walking up from where `@opennest/devices` is installed. The current working directory is never a resolution base (it only locates a relative YAML path).
-- **From code**: `options.plugins` of `new DeviceRegistry(...)`, `DeviceRegistry.load(...)` and `OpenNestClient.fromYaml(...)`. A code plugin wins over a YAML package-name entry equal to its `name`, which is then not imported.
+- **From the YAML**: `plugins:` lists paths or package names. `DeviceRegistry.load` imports them, so the inventory is equivalent to code. Paths (`./`, `../`, `/`) are relative to the YAML file and take no version range.
+- **Versions**: a package-name entry may be `name@range` (npm ranges, `semver`; split in `plugins/spec.ts`). Names (npm rules) and ranges are all checked before anything is imported.
+- **Search order** for a package name (`plugins/resolve.ts`): 1. `<yamlDir>/.opennest/plugins/node_modules/<name>`; 2. `<dir>/node_modules/<name>` from the YAML directory up to and including the nearest directory holding a `package.json` (only the YAML directory when none); 3. `<devicesRoot>/node_modules/<name>` and `<X>/node_modules/<name>` where `<X>/node_modules` is the nearest `node_modules` directory containing the devices package. Nothing else; never the current working directory (it only locates a relative YAML path). A version-mismatched or untrusted copy is skipped with a recorded reason and the search goes on; the not-found error lists each candidate and why it was skipped.
+- **Trust rule** (`plugins/trust.ts`; POSIX only, package-name candidates only): a copy is skipped when its `node_modules` directory, scope directory or package directory is writable by others (`mode & 0o002`) or owned by a uid other than the current one and `0`. Not applied when `process.getuid` is undefined. So a plugin on a volume owned by another uid is refused: pass it in code.
+- **From code**: `options.plugins` of `new DeviceRegistry(...)`, `DeviceRegistry.load(...)` and `OpenNestClient.fromYaml(...)`. A code plugin wins over a YAML package-name entry naming it, which is then not imported (name compared without the range, no version check).
+- **Provenance**: `registry.getPluginProvenance()` returns `PluginProvenance[]` (`{ name, source: 'code' | 'inventory', entry?, file?, version?, skipped }`). `@opennest/devices` writes nothing to stdout/stderr; only the MCP CLI prints the inventory plugins, on **stderr** (stdout is the MCP protocol): `OpenNest plugin <name>[ <version>] loaded from <file>`, then one `  skipped <dir>: <reason>` line per skipped copy.
 - **`configSchema`**: the JSON Schema of `drivers.<name>`. Descriptive only, never enforced by the core; `DeviceRegistry.getDriverSchemas()` exposes the schemas of every available driver that declares one.
 
 ### State verification
@@ -375,7 +379,9 @@ packages/
       plugins/
         types.ts         # OpenNestPlugin, DriverPluginEntry, PLUGIN_API_VERSION
         errors.ts        # PluginLoadError
-        resolve.ts       # resolvePluginEntry() — YAML entry → file to import
+        spec.ts          # parsePluginSpec() — `name@range` entries, isPathEntry()
+        resolve.ts       # resolvePluginEntry() — YAML entry → file to import (bounded search)
+        trust.ts         # checkTrusted() — ssh-like ownership/permission rule
         load.ts          # loadPluginEntries() — imports and checks the YAML plugins
         check.ts         # assertPlugin() / assertDriver() — shape checks
         hints.ts         # unknownDriverMessage() — hint for a driver no plugin provides

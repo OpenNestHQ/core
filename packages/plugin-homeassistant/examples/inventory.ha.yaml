@@ -8,10 +8,11 @@
 # semantics and flat-format migration).
 #
 # `plugins:` makes `DeviceRegistry.load` import the plugin providing the
-# `homeassistant` driver (install @opennest/plugin-homeassistant first).
+# `homeassistant` driver (install @opennest/plugin-homeassistant first). The
+# range after the last `@` selects the accepted versions.
 
 plugins:
-  - '@opennest/plugin-homeassistant'
+  - '@opennest/plugin-homeassistant@^0.1.0'
 
 drivers:
   homeassistant:

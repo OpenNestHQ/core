@@ -62,11 +62,17 @@ browser bundle.
 #### Plugins
 
 The core only ships the `mock` driver; other drivers come from plugins.
-`fromYaml` imports the ones listed under `plugins:` in the inventory (package
-names or paths). You can also pass plugin objects in code with the `plugins`
-option, which is forwarded to `DeviceRegistry.load`; a plugin passed this way
-wins over a package-name entry in `plugins:` equal to its `name`, which is then
-not imported (a path entry is always imported).
+`fromYaml` imports the ones listed under `plugins:` in the inventory: paths, or
+package names with an optional npm range (`name@range`). The inventory is
+therefore equivalent to code: protect it like a script. See the devices README
+for [where package names are looked up](../devices/README.md#where-package-names-are-looked-up)
+and the [trust rule](../devices/README.md#trust).
+
+You can also pass plugin objects in code with the `plugins` option, which is
+forwarded to `DeviceRegistry.load`; a plugin passed this way wins over a
+package-name entry naming it, which is then not imported (names are compared
+without the range, and the code plugin's version is not checked; a path entry
+is always imported).
 
 The example below needs
 [`@opennest/plugin-homeassistant`](../plugin-homeassistant/README.md) installed.

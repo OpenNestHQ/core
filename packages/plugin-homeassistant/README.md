@@ -13,9 +13,11 @@ pnpm add @opennest/devices @opennest/plugin-homeassistant
 
 ## Usage
 
-List the plugin under `plugins:` in the inventory; `DeviceRegistry.load`
-imports it and the `homeassistant` driver becomes available to `drivers:`
-(see [Driver config](#driver-config)):
+List the plugin under `plugins:` in the inventory, preferably with a version
+range; `DeviceRegistry.load` imports it and the `homeassistant` driver becomes
+available to `drivers:` (see [Driver config](#driver-config), and the devices
+README for [where the package is looked up](../devices/README.md#where-package-names-are-looked-up)
+and the [trust rule](../devices/README.md#trust)):
 
 ```ts
 import { DeviceRegistry } from '@opennest/devices'
@@ -62,7 +64,7 @@ snippet of this document is pinned to the load-time validation by a test
 
 ```yaml
 plugins:
-  - '@opennest/plugin-homeassistant'
+  - '@opennest/plugin-homeassistant@^0.1.0'
 
 drivers:
   homeassistant:

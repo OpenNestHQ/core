@@ -37,9 +37,12 @@ export const driver: DeviceDriver = new MockDriver()
 export const client: typeof OpenNestClient = OpenNestClient
 export const sink: typeof OpenTelemetryTraceSink = OpenTelemetryTraceSink
 `
-/** An inventory naming a plugin by package name; the URL is never reachable. */
-const PLUGIN_INVENTORY = `
-plugins: ['@opennest/plugin-homeassistant']
+/**
+ * An inventory naming a plugin by package name and exact version; the URL is
+ * never reachable.
+ */
+const pluginInventory = version => `
+plugins: ['@opennest/plugin-homeassistant@${version}']
 drivers:
   homeassistant:
     url: 'http://127.0.0.1:1'
@@ -102,6 +105,11 @@ function attempt(label, command, args, options) {
   } catch (error) {
     return [`${label}: ${describeFailure(error)}`]
   }
+}
+
+/** Parses a JSON file of the repository. */
+function readManifest(path) {
+  return JSON.parse(readFileSync(join(repoRoot, path), 'utf8'))
 }
 
 function pack(dir, workDir) {
@@ -177,8 +185,6 @@ function createProject(workDir, label, direct, all, source) {
     Object.fromEntries(packages.map(p => [p.name, `file:${p.tarball}`]))
   // The MCP SDK's own declarations use Node globals such as `Buffer`.
   const nodeTypes = label === 'only-mcp'
-  const readManifest = path =>
-    JSON.parse(readFileSync(join(repoRoot, path), 'utf8'))
   const { typescript } = readManifest('package.json').devDependencies
   const write = (file, content) => writeFileSync(join(cwd, file), content)
 
@@ -258,7 +264,8 @@ function binProblems({ label, cwd }) {
 
 /** Loads a plugin installed from its tarball, found from the YAML folder. */
 function pluginProblems({ label, cwd }) {
-  writeFileSync(join(cwd, 'inventory.yaml'), PLUGIN_INVENTORY)
+  const { version } = readManifest('packages/plugin-homeassistant/package.json')
+  writeFileSync(join(cwd, 'inventory.yaml'), pluginInventory(version))
   writeFileSync(join(cwd, 'load-plugin.mjs'), PLUGIN_SOURCE)
   return attempt(label, process.execPath, ['load-plugin.mjs'], {
     cwd,

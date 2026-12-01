@@ -20,7 +20,7 @@ describe('@opennest/plugin-homeassistant', () => {
       plugins?: unknown
       drivers: Record<string, Record<string, unknown>>
     }
-    expect(inventory.plugins).toEqual(['@opennest/plugin-homeassistant'])
+    expect(inventory.plugins).toEqual(['@opennest/plugin-homeassistant@^0.1.0'])
     const config = inventory.drivers['homeassistant']
     expect(config).toBeDefined()
     const keys = Object.keys(config!)

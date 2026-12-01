@@ -54,7 +54,7 @@ The server only ships the `mock` driver. The `homeassistant` driver comes from t
 
 ```yaml
 plugins:
-  - '@opennest/plugin-homeassistant'
+  - '@opennest/plugin-homeassistant@^0.1.0'
 
 drivers:
   homeassistant:
@@ -64,31 +64,44 @@ drivers:
 
 The rest of the inventory (`rooms`, `devices`) and the device bindings are described in the [plugin README](../plugin-homeassistant/README.md#home-assistant-driver).
 
-Have `npx` fetch the plugin together with the server:
+The inventory loads and runs the plugins it lists, so it is **equivalent to code**: protect it like a script.
+
+Have `npx` fetch the plugin together with the server. Pin both versions in host configurations (replace `x.y.z`), so that a restart does not silently run new code:
 
 ```json
 {
   "mcpServers": {
     "opennest": {
       "command": "npx",
-      "args": ["-y", "-p", "@opennest/mcp", "-p", "@opennest/plugin-homeassistant", "opennest-mcp"],
+      "args": ["-y", "-p", "@opennest/mcp@x.y.z", "-p", "@opennest/plugin-homeassistant@x.y.z", "opennest-mcp"],
       "env": { "OPENNEST_YAML": "/absolute/path/to/opennest.yaml" }
     }
   }
 }
 ```
 
-Installing the plugin next to the inventory also works, either in a project located in the YAML directory (or one of its parents):
+Installing the plugin next to the inventory also works, either into `.opennest/plugins/` next to the YAML file (run the command from the directory containing the YAML file):
 
 ```bash
-npm install @opennest/plugin-homeassistant
+npm install --prefix .opennest/plugins --ignore-scripts "@opennest/plugin-homeassistant@^0.1.0"
 ```
 
-or, without a project, into `.opennest/plugins/` next to the YAML file (run the command from the directory containing the YAML file):
+or in the project holding the YAML file (the nearest directory with a `package.json`):
 
 ```bash
-npm install --prefix .opennest/plugins @opennest/plugin-homeassistant
+npm install "@opennest/plugin-homeassistant@^0.1.0"
 ```
+
+Both locations are searched before the copy fetched by `npx`. A copy that does not satisfy the range of the `plugins:` entry is skipped, and so is, on POSIX systems, a copy in a directory writable by others or owned by another user than you or root: see the [search order](../devices/README.md#where-package-names-are-looked-up) and the [trust rule](../devices/README.md#trust).
+
+At startup, the server prints on stderr where each plugin of the inventory was loaded from, followed by the copies it skipped:
+
+```text
+OpenNest plugin <name> <version> loaded from <file>
+  skipped <directory>: <reason>
+```
+
+`<version>` is omitted when the plugin has none (a single local file, for instance).
 
 ## Tools
 
