@@ -66,7 +66,7 @@ The rest of the inventory (`rooms`, `devices`) and the device bindings are descr
 
 The inventory loads and runs the plugins it lists, so it is **equivalent to code**: protect it like a script.
 
-Have `npx` fetch the plugin together with the server. Pin both versions in host configurations (replace `x.y.z`), so that a restart does not silently run new code:
+Have `npx` fetch the plugin together with the server. Pin both versions in host configurations (replace `x.y.z`), so that a restart does not silently pick up a newer release:
 
 ```json
 {

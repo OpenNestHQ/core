@@ -180,8 +180,24 @@ In this order, `<yamlDir>` being the YAML file's directory:
 Nothing else is searched, and never the current working directory. With a
 range, a copy whose `package.json` version does not satisfy it (or has no valid
 version) is skipped and the search goes on. If no copy is accepted, the
-`PluginLoadError` lists every folder tried and why each found copy was skipped.
-An invalid name or range is rejected before any plugin is imported.
+`PluginLoadError` lists every folder tried and why each found copy was skipped,
+then suggests `npm install --prefix "<yamlDir>/.opennest/plugins"
+--ignore-scripts <name>` (or `npx -p @opennest/mcp -p <name> opennest-mcp`).
+An invalid name or range is rejected before any plugin is imported, and a
+Windows-style path (`C:\...`, `.\...`) is reported as such: write paths with
+forward slashes.
+
+### Entry point
+
+The file imported from a package folder (package name or folder path entry)
+follows Node's rules for the root export: `exports` (the `"."` export, under
+the conditions `node`, `import`, `default`; an array is a fallback list) wins,
+and `main` is ignored when `exports` exists. An `exports` target must start
+with `./` and contain no `..` nor `node_modules` segment. Without `exports`,
+`main`, then `index.js`. The real path of the entry (symlinks resolved) must be
+inside the real path of the package folder. A package-name copy breaking these
+rules is skipped with the reason; a folder path entry breaking them is a
+`PluginLoadError`.
 
 To install a plugin for one inventory, run from its directory:
 
@@ -192,9 +208,19 @@ npm install --prefix .opennest/plugins --ignore-scripts "<name>@<range>"
 ### Trust
 
 Like ssh with its key files, on POSIX systems a package-name copy is skipped
-when its `node_modules` directory, scope directory or package directory is
-writable by others (`o+w`), or owned by a user other than you or root. The rule
-does not apply to path entries, nor where user ids do not exist (Windows).
+when one of these is writable by others (`o+w`), owned by a user other than you
+or root, or cannot be checked (missing, permission denied): its `node_modules`
+directory, its scope directory, its package directory, its `package.json`
+(checked before it is read), then every directory from the package directory
+(real path) down to the entry, and the entry file. The rule does not apply to
+path entries, nor where user ids do not exist (Windows). When a copy was
+refused, the not-found error says how to fix it (`chown`, `chmod o-w` or
+reinstall).
+
+The limits: only the entry file is checked, not the rest of the plugin's module
+graph nor its own dependencies. The parents of `node_modules` are not checked,
+so a world-writable parent without the sticky bit leaves a short
+time-of-check/time-of-use window.
 
 The cost: a plugin in a directory owned by another uid is refused, for example
 a Docker bind mount read by a process running as root. Pass such a plugin in
