@@ -16,7 +16,7 @@ export async function loadPluginEntries(
   // One at a time, so that the first failing entry is the one reported.
   for (const entry of new Set(entries)) {
     if (skipNames.has(entry)) continue
-    const file = resolvePluginEntry(entry, yamlDir, coreDir)
+    const { file } = resolvePluginEntry(entry, yamlDir, coreDir)
     const module = await importPlugin(file, entry)
     plugins.push(assertPlugin(module['default'], entry))
   }

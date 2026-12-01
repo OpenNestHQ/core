@@ -93,6 +93,8 @@ describe('loadPluginEntries', () => {
       join(dir, 'index.mjs'),
       "export default { apiVersion: 1, name: 'acme-plugin' }\n",
     )
+    // The root of the devices package: the nearest folder with a package.json.
+    writeFileSync(join(yamlDir, 'core', 'package.json'), '{}')
     const plugins = await loadPluginEntries(
       ['acme-plugin'],
       join(yamlDir, 'home'),
