@@ -37,6 +37,26 @@ export const driver: DeviceDriver = new MockDriver()
 export const client: typeof OpenNestClient = OpenNestClient
 export const sink: typeof OpenTelemetryTraceSink = OpenTelemetryTraceSink
 `
+/**
+ * An inventory naming a plugin by package name and exact version; the URL is
+ * never reachable.
+ */
+const pluginInventory = version => `
+plugins: ['@opennest/plugin-homeassistant@${version}']
+drivers:
+  homeassistant:
+    url: 'http://127.0.0.1:1'
+    token: 'release-check'
+rooms: [living_room]
+devices: []
+`
+const PLUGIN_SOURCE = `
+import { DeviceRegistry } from '@opennest/devices'
+
+const r = await DeviceRegistry.load('inventory.yaml')
+if (r.getDriver('homeassistant')?.name !== 'homeassistant') process.exit(1)
+await r.close()
+`
 
 class CheckFailure extends Error {
   constructor(check, entries) {
@@ -85,6 +105,11 @@ function attempt(label, command, args, options) {
   } catch (error) {
     return [`${label}: ${describeFailure(error)}`]
   }
+}
+
+/** Parses a JSON file of the repository. */
+function readManifest(path) {
+  return JSON.parse(readFileSync(join(repoRoot, path), 'utf8'))
 }
 
 function pack(dir, workDir) {
@@ -160,8 +185,6 @@ function createProject(workDir, label, direct, all, source) {
     Object.fromEntries(packages.map(p => [p.name, `file:${p.tarball}`]))
   // The MCP SDK's own declarations use Node globals such as `Buffer`.
   const nodeTypes = label === 'only-mcp'
-  const readManifest = path =>
-    JSON.parse(readFileSync(join(repoRoot, path), 'utf8'))
   const { typescript } = readManifest('package.json').devDependencies
   const write = (file, content) => writeFileSync(join(cwd, file), content)
 
@@ -239,6 +262,19 @@ function binProblems({ label, cwd }) {
   return [`${label}: opennest-mcp exited with 0 without an inventory file`]
 }
 
+/** Loads a plugin installed from its tarball, found from the YAML folder. */
+function pluginProblems({ label, cwd }) {
+  const { version } = readManifest('packages/plugin-homeassistant/package.json')
+  writeFileSync(join(cwd, 'inventory.yaml'), pluginInventory(version))
+  writeFileSync(join(cwd, 'load-plugin.mjs'), PLUGIN_SOURCE)
+  return attempt(label, process.execPath, ['load-plugin.mjs'], {
+    cwd,
+    timeout: 30_000,
+    // A driver left connected must not outlive the timeout.
+    killSignal: 'SIGKILL',
+  })
+}
+
 function main(workDir) {
   const packed = PUBLISHED_PACKAGES.map(dir => pack(dir, workDir))
   check('tarball contents', packed, contentProblems)
@@ -280,6 +316,7 @@ function main(workDir) {
       cwd,
     }),
   )
+  check('plugin loading', [everything], pluginProblems)
   check('opennest-mcp bin', [everything], binProblems)
 }
 

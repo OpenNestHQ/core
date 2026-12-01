@@ -71,6 +71,9 @@ export interface InventoryDefinitions {
 }
 
 export interface InventoryYaml {
+  // Plugin packages or paths, resolved from the YAML directory by
+  // `DeviceRegistry.load`.
+  plugins?: string[]
   drivers: Record<string, DriverGlobalConfig>
   rooms: string[]
   devices: DeviceEntry[]

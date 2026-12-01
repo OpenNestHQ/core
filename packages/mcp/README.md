@@ -46,7 +46,62 @@ Typical MCP client entry:
 | `OPENNEST_YAML`               | `opennest.yaml` | Path to the device inventory (relative to the working directory).                              |
 | `OPENNEST_MAX_FAILED_RESUMES` | `2`             | Invalid answers tolerated before giving up: per pending interaction (`respond`, then it is cancelled) and per suggestion (`answer_suggestion`, then only that suggestion is dismissed). Integer >= 1. |
 
-The inventory is loaded once at startup. If it is missing, unreadable or invalid, the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr.
+The inventory is loaded once at startup. If it is missing, unreadable or invalid, or if one of its plugins cannot be loaded, the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr.
+
+## Home Assistant
+
+The server only ships the `mock` driver. The `homeassistant` driver comes from the [`@opennest/plugin-homeassistant`](../plugin-homeassistant/README.md) plugin: list it under `plugins:` in the inventory and configure it under `drivers:`.
+
+```yaml
+plugins:
+  - '@opennest/plugin-homeassistant@^0.1.0'
+
+drivers:
+  homeassistant:
+    url: http://homeassistant.local:8123
+    token: <long-lived access token>
+```
+
+The rest of the inventory (`rooms`, `devices`) and the device bindings are described in the [plugin README](../plugin-homeassistant/README.md#home-assistant-driver).
+
+The inventory loads and runs the plugins it lists, so it is **equivalent to code**: protect it like a script.
+
+Have `npx` fetch the plugin together with the server. Pin both versions in host configurations (replace `x.y.z`), so that a restart does not silently pick up a newer release:
+
+```json
+{
+  "mcpServers": {
+    "opennest": {
+      "command": "npx",
+      "args": ["-y", "-p", "@opennest/mcp@x.y.z", "-p", "@opennest/plugin-homeassistant@x.y.z", "opennest-mcp"],
+      "env": { "OPENNEST_YAML": "/absolute/path/to/opennest.yaml" }
+    }
+  }
+}
+```
+
+Installing the plugin next to the inventory also works, either into `.opennest/plugins/` next to the YAML file (run the command from the directory containing the YAML file):
+
+```bash
+npm install --prefix .opennest/plugins --ignore-scripts "@opennest/plugin-homeassistant@^0.1.0"
+```
+
+or in the project holding the YAML file (the nearest directory with a `package.json`):
+
+```bash
+npm install "@opennest/plugin-homeassistant@^0.1.0"
+```
+
+Both locations are searched before the copy fetched by `npx`. A copy that does not satisfy the range of the `plugins:` entry is skipped, and so is, on POSIX systems, a copy in a directory writable by others or owned by another user than you or root: see the [search order](../devices/README.md#where-package-names-are-looked-up) and the [trust rule](../devices/README.md#trust).
+
+At startup, the server prints on stderr where each plugin of the inventory was loaded from, followed by the copies it skipped:
+
+```text
+OpenNest plugin <name> <version> loaded from <file>
+  skipped <directory>: <reason>
+```
+
+`<version>` is omitted when the plugin has none (a single local file, for instance).
 
 ## Tools
 

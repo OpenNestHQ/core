@@ -5,6 +5,7 @@
 '@opennest/vm-opentelemetry': minor
 '@opennest/sdk': minor
 '@opennest/mcp': minor
+'@opennest/plugin-homeassistant': minor
 ---
 
 First public release of the @opennest packages.

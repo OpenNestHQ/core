@@ -15,7 +15,11 @@ export type {
 export type { DeviceDriver, DriverRuntimeContext } from './drivers/interface.js'
 
 export { MockDriver } from './drivers/mock.js'
-export { HADriver } from './drivers/homeassistant.js'
 export { DeviceRegistry } from './registry.js'
+export type { DeviceRegistryOptions, PluginProvenance } from './registry.js'
+export type { SkippedCandidate } from './plugins/resolve.js'
+export { PLUGIN_API_VERSION } from './plugins/types.js'
+export type { OpenNestPlugin, DriverPluginEntry } from './plugins/types.js'
+export { PluginLoadError } from './plugins/errors.js'
 export { extractPromptDefinitions } from './prompt.js'
 export type { PromptDefinitions } from './prompt.js'

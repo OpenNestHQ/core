@@ -13,14 +13,16 @@ pnpm add @opennest/devices
 ### `DeviceRegistry`
 
 Loads device inventories from YAML and instantiates drivers.
-`DeviceRegistry.fromYaml(path)` takes the **path** of a YAML inventory file
-(read synchronously with `readFileSync`); `new DeviceRegistry(inventory)`
-takes an already-parsed `InventoryYaml` object.
+`await DeviceRegistry.load(path, options?)` reads the YAML inventory file at
+`path` and imports its `plugins:` entries (see [Plugins](#plugins));
+`new DeviceRegistry(inventory, options?)` takes an already-parsed
+`InventoryYaml` object and uses the built-in drivers and `options.plugins`
+only.
 
 ```ts
 import { DeviceRegistry } from '@opennest/devices'
 
-const registry = DeviceRegistry.fromYaml('./inventory.yaml')
+const registry = await DeviceRegistry.load('./inventory.yaml')
 const devices = registry.getDevices()
 
 await registry.whenReady() // drivers connected / authenticated
@@ -28,7 +30,9 @@ await registry.whenReady() // drivers connected / authenticated
 await registry.close() // release driver resources
 ```
 
-Other methods: `getDevice(id)`, `getDriver(name)`, `getPromptDefinitions()`.
+Other methods: `getDevice(id)`, `getDriver(name)`, `getDriverSchemas()`,
+`getPluginProvenance()` (see [Provenance](#provenance)),
+`getPromptDefinitions()`.
 
 ### `DeviceDriver` interface
 
@@ -117,392 +121,152 @@ sent is never aborted — the signal is only checked *before* sending.
 | Driver | Description |
 |---|---|
 | `MockDriver` | In-memory driver for testing. Properties stored in a `Map`. Supports `seed(id, props)`. |
-| `HADriver` | Home Assistant driver. Declarative binding strategies executed over the HA REST API and websocket — see [Home Assistant driver](#home-assistant-driver). |
 
 `MockDriver` is also exported from the `@opennest/devices/drivers/mock` subpath, which browser bundles can import without pulling in Node built-ins.
 
-## Home Assistant driver
+Other drivers come from plugins, e.g. the Home Assistant driver
+(`homeassistant`) from
+[`@opennest/plugin-homeassistant`](../plugin-homeassistant/README.md).
 
-The HA driver turns each OpenNest property and action into declarative
-**binding strategies** (`get` / `set` on properties, a `kind` on actions),
-executed against the Home Assistant REST API and websocket. The inventory
-declares *what* to call; the driver handles transport, realtime state,
-caching and value translation.
+## Plugins
 
-An inventory can be written in two formats:
-
-- **Strategy format** (recommended): properties declare `get`/`set` strategy
-  objects, actions declare a `kind`. Bindings are validated when the
-  inventory loads — a broken binding fails the load, not the first call.
-- **Flat format** (legacy, still fully supported): `entity`/`attribute`/
-  `set_service`/`set_value_key` on properties, `service`/`target`/`data` on
-  actions. Flat bindings are not validated at load (retrocompatibility) —
-  see [Migrating from the flat format](#migrating-from-the-flat-format).
-
-A complete, commented inventory is available at
-[`examples/inventory.ha.yaml`](examples/inventory.ha.yaml), and every `yaml`
-snippet of this document is pinned to the load-time validation by a test
-(`src/drivers/ha/examples.test.ts`).
-
-### Driver config
+A plugin is a package (or a local file) whose default export provides
+drivers. List plugins under `plugins:` in the inventory; `DeviceRegistry.load`
+imports each entry. An entry is either a path (`./`, `../`, `/`), relative to
+the YAML file's directory, or a package name with an optional npm range
+(`name@range`):
 
 ```yaml
+plugins:
+  - '@opennest/plugin-homeassistant@^0.1.0'
+  - ./my-plugin.mjs
+
 drivers:
   homeassistant:
     url: http://homeassistant.local:8123
     token: <long-lived access token>
 ```
 
-- `url` — base URL of the HA instance: REST calls, template renders and
-  fallback reads. The websocket URL is derived from it (`http` → `ws`).
-- `token` — long-lived access token, used for REST auth and websocket auth.
-  The socket re-authenticates on every (re)connection; an `auth_invalid`
-  rejection is fatal and fails with an explicit error instead of retrying.
+`plugins:` imports and runs code, so **the inventory is equivalent to code**:
+protect it like a script.
 
-### Property bindings
+Or pass plugin objects in code with the `plugins` option (accepted by
+`load` and by the constructor). A code plugin wins over a package-name entry
+naming it, which is then not imported: only the name is compared, the range is
+ignored and the code plugin's version is not checked. Path entries are always
+imported.
 
-A property declares a `get` strategy, a `set` strategy and an optional value
-contract:
+```ts
+import { DeviceRegistry } from '@opennest/devices'
+import homeAssistant from '@opennest/plugin-homeassistant'
 
-```yaml
-properties:
-  power:
-    type: boolean
-    entity: light.living_room
-    get: { kind: state }
-    set: { kind: inferred }
+const registry = await DeviceRegistry.load('./inventory.yaml', {
+  plugins: [homeAssistant],
+})
 ```
 
-- `entity` — the HA entity the property reads from and/or writes to.
-  Needed by `state`/`attribute` gets and `inferred`/`service` sets;
-  `template`, `script` and `service_response` strategies need none. Its
-  presence is not checked at load: a binding missing `entity` passes the
-  validation and fails on the first call that needs it.
-- Omitting a side falls back to the default strategy — `state` for the
-  get, `inferred` for the set, the same defaults the flat format applies.
-  Read-only and write-only properties are a convention, not an enforced
-  contract: a property declared without `set` still accepts assignments
-  through the default `inferred` strategy (a boolean silently resolves the
-  entity-domain `turn_on`/`turn_off` services, a non-boolean value fails on
-  the invalid `<domain>.unknown` service), and a property declared without
-  `get` stays readable through the default `state` strategy, failing with
-  an opaque fetch error when no `entity` is declared.
+### Where package names are looked up
 
-#### get strategies
+In this order, `<yamlDir>` being the YAML file's directory:
 
-| kind | reads | transport |
-|---|---|---|
-| `state` | the entity state string | store → REST |
-| `attribute` | one attribute of the entity | store → REST |
-| `template` | a rendered Jinja2 template | REST (`POST /api/template`) |
-| `script` | a script's response variable | websocket (`return_response`) |
-| `service_response` | a service call's response | websocket (`return_response`) |
+1. `<yamlDir>/.opennest/plugins/node_modules/<name>`;
+2. `<dir>/node_modules/<name>` from the YAML directory up to and including the
+   nearest directory holding a `package.json` (only the YAML directory when
+   none);
+3. `<devicesRoot>/node_modules/<name>` and `<X>/node_modules/<name>`, where
+   `<devicesRoot>` is the `@opennest/devices` package folder and
+   `<X>/node_modules` is the nearest `node_modules` directory containing it.
 
-```yaml
-properties:
-  volume:
-    type: number
-    entity: media_player.living_room
-    get:
-      kind: attribute
-      attribute: volume_level
+Nothing else is searched, and never the current working directory. With a
+range, a copy whose `package.json` version does not satisfy it (or has no valid
+version) is skipped and the search goes on. If no copy is accepted, the
+`PluginLoadError` lists every folder tried and why each found copy was skipped,
+then suggests `npm install --prefix "<yamlDir>/.opennest/plugins"
+--ignore-scripts <name>` (or `npx -p @opennest/mcp -p <name> opennest-mcp`).
+An invalid name or range is rejected before any plugin is imported, and a
+Windows-style path (`C:\...`, `.\...`) is reported as such: write paths with
+forward slashes.
+
+### Entry point
+
+The file imported from a package folder (package name or folder path entry)
+follows Node's rules for the root export: `exports` (the `"."` export, under
+the conditions `node`, `import`, `default`; an array is a fallback list) wins,
+and `main` is ignored when `exports` exists. An `exports` target must start
+with `./` and contain no `..` nor `node_modules` segment. Without `exports`,
+`main`, then `index.js`. The real path of the entry (symlinks resolved) must be
+inside the real path of the package folder. A package-name copy breaking these
+rules is skipped with the reason; a folder path entry breaking them is a
+`PluginLoadError`.
+
+To install a plugin for one inventory, run from its directory:
+
+```bash
+npm install --prefix .opennest/plugins --ignore-scripts "<name>@<range>"
 ```
 
-```yaml
-properties:
-  outdoor_temperature:
-    type: number
-    get:
-      kind: template
-      template: '{{ states("sensor.outdoor") | float }}'
+### Trust
+
+Like ssh with its key files, on POSIX systems a package-name copy is skipped
+when one of these is writable by others (`o+w`), owned by a user other than you
+or root, or cannot be checked (missing, permission denied): its `node_modules`
+directory, its scope directory, its package directory, its `package.json`
+(checked before it is read), then every directory from the package directory
+(real path) down to the entry, and the entry file. The rule does not apply to
+path entries, nor where user ids do not exist (Windows). When a copy was
+refused, the not-found error says how to fix it (`chown`, `chmod o-w` or
+reinstall).
+
+The limits: only the entry file is checked, not the rest of the plugin's module
+graph nor its own dependencies. The parents of `node_modules` are not checked,
+so a world-writable parent without the sticky bit leaves a short
+time-of-check/time-of-use window.
+
+The cost: a plugin in a directory owned by another uid is refused, for example
+a Docker bind mount read by a process running as root. Pass such a plugin in
+code instead.
+
+### Provenance
+
+`getPluginProvenance()` tells where each plugin of a registry comes from: code
+plugins first, then inventory plugins in `plugins:` order. The package prints
+nothing itself.
+
+```ts
+interface PluginProvenance {
+  name: string // the plugin's `name`
+  source: 'code' | 'inventory'
+  // Inventory plugins only:
+  entry?: string // the `plugins:` entry, as written
+  file?: string // the imported file
+  version?: string // from the `package.json` read, when there is one
+  // Copies found but skipped (version, trust); empty for code plugins.
+  skipped: { dir: string; reason: string }[]
+}
 ```
 
-```yaml
-properties:
-  summary:
-    get:
-      kind: script
-      script: script.daily_summary
+### Writing a plugin
+
+A plugin implements `OpenNestPlugin`:
+
+```ts
+import type { OpenNestPlugin } from '@opennest/devices'
+
+const plugin = {
+  apiVersion: 1, // PLUGIN_API_VERSION
+  name: '@acme/opennest-zigbee', // the package name
+  drivers: [{ name: 'zigbee', create: () => new ZigbeeDriver() }],
+} satisfies OpenNestPlugin
+
+export default plugin
 ```
 
-```yaml
-properties:
-  forecast:
-    get:
-      kind: service_response
-      service: weather.get_forecasts
-      fields:
-        entity_id: weather.home
-```
-
-Notes:
-
-- `state`/`attribute` reads resolve the entity state through the fallback
-  chain described in [Realtime state & fallback chain](#realtime-state--fallback-chain).
-- `template` renders go over REST and are cached per program with the same
-  TTL as entity states (5 s), keyed by the template hash; concurrent renders
-  of the same template share a single request. Template reads are **not**
-  invalidated by writes — a template targets no entity, so only the TTL
-  bounds their staleness.
-- `script` runs the script over the websocket with `return_response` and
-  returns its single response variable (a multi-key response is returned
-  as-is). `service_response` calls the declared service the same way, with
-  `fields` merged into the call payload.
-- Both websocket get strategies require a connected socket and have **no
-  REST fallback**: when the socket is down they fail immediately with an
-  explicit error.
-
-#### Realtime state & fallback chain
-
-`state`/`attribute` reads resolve the entity state through, in order:
-
-1. the **live store** fed by `subscribe_entities` push events — read only
-   while the websocket is ready; `unavailable`/`unknown` states are stored
-   as-is,
-2. a **REST** `GET /api/states/<entity>` fallback — socket down, or entity
-   missing from the store,
-3. the **per-program TTL cache** (5 s) in front of that REST call — within a
-   program run, the same entity is fetched at most once per TTL window
-   (reads outside a program run bypass the cache).
-
-After any write (set or action) the entities the call may have touched are
-dropped from the store and the REST cache is cleared, so the next read is
-never stale. When the write scope cannot be determined (script writes,
-service calls without an `entity_id` target) the whole store is dropped.
-
-The websocket client heartbeats (`ping` every 30 s, commands time out after
-10 s) and reconnects with an exponential backoff (1 s doubling up to 30 s).
-On reconnection the store is cleared and re-subscribed, rebuilding from the
-fresh initial dump; commands issued during a disconnection are queued and
-flushed once the socket is ready again.
-
-#### set strategies
-
-| kind | calls | value |
-|---|---|---|
-| `inferred` | `<entity domain>.turn_on` / `turn_off` (`lock`: `lock.lock` / `lock.unlock`) | booleans only |
-| `service` | the declared service (REST) | written under `key`, after value mapping |
-| `script` | `script.turn_on` (REST) with `fields` | the `$value` placeholder is replaced by the mapped value |
-
-```yaml
-properties:
-  power:
-    type: boolean
-    entity: light.living_room
-    set: { kind: inferred }
-```
-
-`inferred` resolves the service from the entity domain and cannot write
-non-boolean values: declaring it on a property with a non-boolean contract
-is rejected at load (see [Load-time validation](#load-time-validation)), and
-writing one through an undeclared set resolves the invalid
-`<domain>.unknown` service and fails.
-
-```yaml
-properties:
-  volume:
-    type: number
-    entity: media_player.living_room
-    set:
-      kind: service
-      service: media_player.volume_set
-      key: volume_level
-```
-
-`target` is merged into the service payload; the value is mapped through the
-value contract before being written under `key`.
-
-```yaml
-properties:
-  away:
-    set:
-      kind: script
-      script: script.set_away
-      fields:
-        mode: $value
-```
-
-Script sets (like script actions) always go over REST — `script.turn_on`
-with the declared `fields`. Only the `$value` placeholder is available when
-setting; any other placeholder is rejected at load. The value is mapped
-through the value contract only when a `$value` placeholder actually carries
-it. Every write is followed by the invalidation described above, so the push
-store and the REST cache never serve a stale value after a write.
-
-#### Value contracts (`type`, `values`, `map`, `map_set`)
-
-Declared on the property, shared by both formats:
-
-| key | direction | role |
-|---|---|---|
-| `type` | — | OpenNest-facing coercion: `boolean`, `number` or `string` |
-| `values` | — | allowed OpenNest values (string contract — cannot combine with a non-string `type`) |
-| `map` | HA → OpenNest | translate raw HA values on get |
-| `map_set` | OpenNest → HA | explicit set-side translation |
-
-Get pipeline: `map` lookup → coercion to `type` → `values` membership. The
-membership check applies when a `map` or a `type` is declared, the coercion
-when a `type` is declared; an untyped, unmapped `state` get keeps the legacy
-on/off/number parsing of the flat driver.
-
-```yaml
-properties:
-  hvac_mode:
-    type: string
-    values: [auto, heat, cool, off]
-    entity: climate.living_room
-    get:
-      kind: attribute
-      attribute: hvac_mode
-    map:
-      heat_cool: auto
-      auto: auto
-      heat: heat
-      cool: cool
-      off: off
-    map_set:
-      auto: heat_cool
-      heat: heat
-      cool: cool
-      off: off
-    set:
-      kind: service
-      service: climate.set_hvac_mode
-      key: hvac_mode
-```
-
-- **Absent data is not a contract violation**: a missing attribute or a null
-  value passes through as `null`, untouched. A value that is *present but
-  out of contract* — including HA `unavailable`/`unknown` states — fails the
-  get with a clear error. With a bare `map` (no `type`, no `values`), values
-  that miss the map pass through unchanged.
-- **Set side**: the declared `values` are checked first, then an explicit
-  `map_set` applies strictly (a value outside it is an error), otherwise the
-  inverse of `map` applies when exactly one HA key produces the value — an
-  ambiguous inverse is an error asking for an explicit `map_set`, and a
-  value matching no `map` key is written raw. Only strategies that actually
-  write the value (`service` with a `key`, `script` with `$value`) map and
-  check it; `inferred` booleans never do.
-
-Coercion example — HA sensors often report booleans as `1`/`0`:
-
-```yaml
-properties:
-  power:
-    type: boolean
-    entity: switch.plug
-    map:
-      '1': true
-      '0': false
-    set: { kind: inferred }
-```
-
-#### Action bindings
-
-```yaml
-actions:
-  play:
-    kind: service
-    service: media_player.media_play
-    target:
-      entity_id: media_player.living_room
-  mute:
-    kind: service
-    service: media_player.volume_mute
-    target:
-      entity_id: media_player.living_room
-    data:
-      is_volume_muted: true
-```
-
-`kind: service` calls the service over REST, merging `target`, then `data`,
-then the call arguments into the payload (later keys win).
-
-```yaml
-actions:
-  boost:
-    kind: script
-    script: script.boost
-    fields:
-      minutes: $minutes
-    parameters:
-      - name: minutes
-        type: number
-        required: true
-        range: [1, 60]
-```
-
-`kind: script` runs the script over REST (`script.turn_on`) with the
-declared `fields`, interpolating `$name` placeholders from the call
-arguments; a placeholder whose argument is missing is omitted, keeping
-optional arguments optional.
-
-The optional `parameters` contract is enforced at call time, before any HA
-call: required presence, `type` (`string`/`number`/`power`/`enum`), allowed
-`values` and numeric `range`. It applies to both formats. When `parameters`
-is declared, placeholders are cross-checked against it at load: a `$name`
-placeholder without a matching declared parameter is an orphan and fails
-the load; without a declared contract, placeholder names stay open and
-pass the validation.
-
-#### Load-time validation
-
-Strategy-format entries are validated when the inventory loads; flat-format
-entries are left untouched (retrocompatibility). Failures cite the device
-and the property or action:
-
-```text
-Invalid HA binding for device "lamp_living_room", property "power": unknown get kind "levitate" (expected: state, attribute, template, script, service_response)
-```
-
-Checked among others: unknown strategy kinds, service id format
-(`domain.service`) and script id format (`script.<name>`), orphan
-placeholders, `inferred` sets on non-boolean contracts, declared `values`
-with a non-string `type`, value-contract coherence (`map` targets coercible
-to the declared `type` and inside the declared `values`, `map_set` keys
-inside `values`), set-direction bijectivity (a non-bijective `map` without
-an explicit `map_set` is rejected when the set strategy writes the value),
-and the flat/strategy mix described in the migration section below.
-
-### Migrating from the flat format
-
-The flat format keeps working; migrate incrementally with these
-equivalences:
-
-| Flat | Strategy format |
-|---|---|
-| `attribute: x` | `get: { kind: attribute, attribute: x }` |
-| (nothing declared) | `get: { kind: state }` (default) |
-| `set_service: s` + `set_value_key: k` | `set: { kind: service, service: s, key: k }` |
-| `set_service: s` (alone) | `set: { kind: inferred }` |
-| action `service` / `target` / `data` | `kind: service` with the same `target` / `data` |
-
-Two legacy behaviors are intentionally not reproduced:
-
-- **`set_service` with a `{value}` template** (e.g. `lock.{value}`) — the
-  flat config normalizes to `inferred`, which resolves the services from the
-  **entity** domain, while the template resolved them from its own domain.
-  The boolean behavior is preserved only when the two domains agree and the
-  word matches (`lock.{value}` on a `lock.*` entity); otherwise — e.g. a
-  `cover.{value}` template, which wrote `cover.on` — declare an explicit
-  `kind: service` set strategy.
-- **`set_service` called as-is for non-boolean values** without
-  `set_value_key` — declare an explicit `service` or `script` set strategy
-  instead; the non-boolean value would otherwise resolve the invalid
-  `<domain>.unknown` service.
-
-The flat `attribute` field remains valid on strategy-format properties (it
-feeds the get side when `get` is omitted), and mixing flat set fields with
-the strategy format is rejected: a property carrying `get`/`set` must not
-also carry `set_service`/`set_value_key`, since the flat set fields would be
-silently ignored. That mix fails the load with the device and property
-cited, in line with the rest of the load-time validation — the
-retrocompatibility contract covers the pure flat format, never the hybrid.
-
-The value contract (`type` / `values` / `map` / `map_set`) is shared by both
-formats at runtime; it is only load-validated on strategy-format properties,
-so flat configs with an unknown `type` keep the legacy on/off/number
-heuristic.
+Each driver entry may declare a `configSchema` (JSON Schema of
+`drivers.<name>`), returned by `getDriverSchemas()` and never enforced. An
+invalid plugin, a failed import or two providers of the same driver name
+throw a `PluginLoadError`; an inventory using a driver nobody provides fails
+with the list of available drivers (and the package to install when it is a
+known one).
 
 ## Exports
 
@@ -510,9 +274,12 @@ heuristic.
 |---|---|---|
 | `DeviceRegistry` | class | YAML → Device factory |
 | `MockDriver` | class | In-memory mock driver |
-| `HADriver` | class | Home Assistant driver (REST + websocket) |
+| `PLUGIN_API_VERSION` | constant | Plugin API version a plugin must declare (`1`) |
+| `PluginLoadError` | class | A plugin could not be imported, checked or used |
 | `extractPromptDefinitions` | function | Inventory → `PromptDefinitions` (used by `getPromptDefinitions()`) |
 | `DeviceDriver`, `DriverRuntimeContext` | types | Driver interface and per-call runtime context |
+| `OpenNestPlugin`, `DriverPluginEntry`, `DeviceRegistryOptions` | types | Plugin contract and registry options |
+| `PluginProvenance`, `SkippedCandidate` | types | Result of `getPluginProvenance()` |
 | `PromptDefinitions` | type | Device types, rooms, owners and tags for prompt generation |
 | `Device`, `DeviceEntry`, `InventoryYaml` | types | Device and inventory types |
 | `DevicePropertyConfig`, `ActionParameterConfig`, `ActionEntryConfig`, `DriverGlobalConfig` | types | Inventory entry configs |

@@ -1,4 +1,4 @@
-import type { ActionParameterConfig } from '../../types.js'
+import type { ActionParameterConfig } from '@opennest/devices'
 import { isRecord } from './validate.js'
 
 // Validates call-time action arguments against the action's declared
