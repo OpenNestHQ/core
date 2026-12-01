@@ -1,7 +1,7 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   toDeviceEntries,
   CliConfigError,
@@ -68,6 +68,74 @@ describe('runCli', () => {
     expect((error as Error).message).toContain(
       'npx -p @opennest/mcp -p @opennest/plugin-homeassistant opennest-mcp',
     )
+  })
+})
+
+describe('runCli plugin provenance', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const PLUGIN_MODULE = `
+const driver = () => ({
+  name: 'fake',
+  async init() {},
+  async close() {},
+  async getProperty() { return null },
+  async setProperty() {},
+  async executeAction() {},
+})
+export default {
+  apiVersion: 1,
+  name: '@acme/fake',
+  drivers: [{ name: 'fake', create: driver }],
+}
+`
+
+  function inventory(entry: string): string {
+    return `plugins: ['${entry}']\ndrivers: {fake: {}}\ndevices: []\nrooms: []\n`
+  }
+
+  async function stderrOfRun(yamlPath: string): Promise<unknown[]> {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const shutdown = await runCli({ OPENNEST_YAML: yamlPath })
+    await shutdown()
+    return spy.mock.calls.map(([line]) => line)
+  }
+
+  it('prints the provenance of inventory plugins on stderr', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opennest-mcp-'))
+    const file = join(dir, 'plugin.mjs')
+    writeFileSync(file, PLUGIN_MODULE)
+    const path = join(dir, 'inventory.yaml')
+    writeFileSync(path, inventory('./plugin.mjs'))
+
+    await expect(stderrOfRun(path)).resolves.toEqual([
+      `OpenNest plugin @acme/fake loaded from ${file}`,
+    ])
+  })
+
+  it('prints the version and the skipped candidates', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opennest-mcp-'))
+    const install = (base: string, version: string): string => {
+      const folder = join(dir, base, 'node_modules', 'acme-fake')
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(
+        join(folder, 'package.json'),
+        JSON.stringify({ version, exports: './index.mjs' }),
+      )
+      writeFileSync(join(folder, 'index.mjs'), PLUGIN_MODULE)
+      return folder
+    }
+    const mismatched = install('.opennest/plugins', '1.0.0')
+    const matching = install('.', '2.0.0')
+    const path = join(dir, 'inventory.yaml')
+    writeFileSync(path, inventory('acme-fake@^2.0.0'))
+
+    await expect(stderrOfRun(path)).resolves.toEqual([
+      `OpenNest plugin @acme/fake 2.0.0 loaded from ${join(matching, 'index.mjs')}`,
+      `  skipped ${mismatched}: version 1.0.0 does not satisfy ^2.0.0`,
+    ])
   })
 })
 

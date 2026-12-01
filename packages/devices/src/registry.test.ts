@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -668,6 +668,99 @@ devices: []
         additionalProperties: true,
       })
       expect(Object.keys(schemas)).not.toContain('plain')
+    })
+  })
+
+  describe('plugin provenance', () => {
+    function installPlugin(base: string, version: string): string {
+      const dir = join(tempDir, base, 'node_modules', 'acme-file')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ version, type: 'module', exports: './index.js' }),
+      )
+      writeFileSync(join(dir, 'index.js'), PLUGIN_MODULE)
+      return dir
+    }
+
+    function yamlWithEntry(entry: string): string {
+      return writeTempYaml(
+        FILE_DRIVER_YAML.replace('./plugin.mjs', `'${entry}'`),
+      )
+    }
+
+    it('is empty without plugins', () => {
+      const registry = new DeviceRegistry(inventoryWith('mock'))
+      expect(registry.getPluginProvenance()).toEqual([])
+    })
+
+    it('records code plugins in the provenance', () => {
+      const plugin = fakePlugin()
+      const other = fakePlugin([], '@acme/other')
+      const registry = new DeviceRegistry(inventoryWith('fake'), {
+        plugins: [plugin, other, plugin],
+      })
+      expect(registry.getPluginProvenance()).toEqual([
+        { name: '@acme/fake', source: 'code', skipped: [] },
+        { name: '@acme/other', source: 'code', skipped: [] },
+      ])
+    })
+
+    it('records inventory plugins with entry, file and version', async () => {
+      const dir = join(tempDir, 'plugin-dir')
+      mkdirSync(dir)
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({
+          version: '1.2.3',
+          type: 'module',
+          exports: './index.js',
+        }),
+      )
+      writeFileSync(join(dir, 'index.js'), PLUGIN_MODULE)
+
+      const registry = await DeviceRegistry.load(
+        yamlWithEntry('./plugin-dir'),
+        { plugins: [fakePlugin()] },
+      )
+
+      expect(registry.getPluginProvenance()).toEqual([
+        { name: '@acme/fake', source: 'code', skipped: [] },
+        {
+          name: '@acme/file',
+          source: 'inventory',
+          entry: './plugin-dir',
+          file: join(dir, 'index.js'),
+          version: '1.2.3',
+          skipped: [],
+        },
+      ])
+    })
+
+    it('records skipped candidates', async () => {
+      writeFileSync(join(tempDir, 'package.json'), '{}')
+      const mismatched = installPlugin('.opennest/plugins', '1.0.0')
+      const matching = installPlugin('.', '2.0.0')
+
+      const registry = await DeviceRegistry.load(
+        yamlWithEntry('acme-file@^2.0.0'),
+      )
+
+      expect(registry.getPluginProvenance()).toEqual([
+        {
+          name: '@acme/file',
+          source: 'inventory',
+          entry: 'acme-file@^2.0.0',
+          file: join(matching, 'index.js'),
+          version: '2.0.0',
+          skipped: [
+            {
+              dir: mismatched,
+              reason: 'version 1.0.0 does not satisfy ^2.0.0',
+            },
+          ],
+        },
+      ])
     })
   })
 })

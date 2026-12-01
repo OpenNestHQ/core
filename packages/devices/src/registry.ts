@@ -10,10 +10,25 @@ import { assertDriver, assertPlugin } from './plugins/check.js'
 import { PluginLoadError } from './plugins/errors.js'
 import { unknownDriverMessage } from './plugins/hints.js'
 import { loadPluginEntries } from './plugins/load.js'
+import type { SkippedCandidate } from './plugins/resolve.js'
 import type { OpenNestPlugin } from './plugins/types.js'
 
 export interface DeviceRegistryOptions {
   plugins?: readonly OpenNestPlugin[]
+}
+
+// Where a plugin of a registry comes from.
+export interface PluginProvenance {
+  // The plugin's `name`.
+  name: string
+  source: 'code' | 'inventory'
+  // Inventory plugins only: the `plugins:` entry, the imported file and the
+  // `version` of its package.json, when there is one.
+  entry?: string
+  file?: string
+  version?: string
+  // Candidates found but skipped (version, trust); empty for code plugins.
+  skipped: SkippedCandidate[]
 }
 
 const BUILT_IN = 'built-in'
@@ -52,11 +67,12 @@ export class DeviceRegistry {
   private inventory: InventoryYaml
   private initPromises: Promise<void>[] = []
   private readonly available: Map<string, DriverSource>
+  private provenance: PluginProvenance[]
 
   // Reads the inventory at `path` (relative paths are resolved against the
   // current directory), then imports its `plugins:` entries from the YAML
   // directory. A plugin passed in `options.plugins` wins over an entry with
-  // the same name, which is then not imported.
+  // the same name (whatever its version range), which is then not imported.
   static async load(
     path: string,
     options: DeviceRegistryOptions = {},
@@ -71,9 +87,19 @@ export class DeviceRegistry {
       dirname(absPath),
       new Set(codePlugins.map(plugin => plugin.name)),
     )
-    return new DeviceRegistry(inventory, {
-      plugins: [...codePlugins, ...loaded],
+    const registry = new DeviceRegistry(inventory, {
+      plugins: [...codePlugins, ...loaded.map(({ plugin }) => plugin)],
     })
+    // The constructor saw them all as code plugins.
+    registry.provenance = [
+      ...codeProvenance(codePlugins),
+      ...loaded.map(({ plugin, ...origin }): PluginProvenance => ({
+        name: plugin.name,
+        source: 'inventory',
+        ...origin,
+      })),
+    ]
+    return registry
   }
 
   // Uses the built-in drivers and `options.plugins` only: `inventory.plugins`
@@ -81,6 +107,7 @@ export class DeviceRegistry {
   constructor(inventory: InventoryYaml, options: DeviceRegistryOptions = {}) {
     this.inventory = inventory
     this.available = buildDriverTable(options.plugins ?? [])
+    this.provenance = codeProvenance(options.plugins ?? [])
     try {
       this.initDrivers(inventory)
       this.initDevices(inventory)
@@ -113,6 +140,12 @@ export class DeviceRegistry {
       if (configSchema !== undefined) schemas[name] = configSchema
     }
     return schemas
+  }
+
+  // The plugins of this registry: those passed in code first, then those
+  // imported from the inventory, in `plugins:` order.
+  getPluginProvenance(): PluginProvenance[] {
+    return [...this.provenance]
   }
 
   getPromptDefinitions(): PromptDefinitions {
@@ -216,6 +249,16 @@ function buildDriverTable(
     }
   }
   return table
+}
+
+function codeProvenance(
+  plugins: readonly OpenNestPlugin[],
+): PluginProvenance[] {
+  return [...new Set(plugins)].map(({ name }) => ({
+    name,
+    source: 'code',
+    skipped: [],
+  }))
 }
 
 function createDriver(name: string, entry: DriverSource): DeviceDriver {

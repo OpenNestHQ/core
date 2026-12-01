@@ -66,6 +66,20 @@ export function toDeviceEntries(devices: Device[]): DeviceResourceEntry[] {
   })
 }
 
+// stdout is reserved for the MCP protocol: this goes to stderr.
+function printProvenance(registry: DeviceRegistry): void {
+  for (const plugin of registry.getPluginProvenance()) {
+    if (plugin.source !== 'inventory') continue
+    const { name, version, file, skipped } = plugin
+    console.error(
+      `OpenNest plugin ${name}${version ? ` ${version}` : ''} loaded from ${file}`,
+    )
+    for (const { dir, reason } of skipped) {
+      console.error(`  skipped ${dir}: ${reason}`)
+    }
+  }
+}
+
 export interface CliOptions {
   /** Called once the transport closed and the client was released. */
   onClosed?: () => void
@@ -91,6 +105,8 @@ export async function runCli(
       `Failed to load inventory ${yamlPath}: ${(error as Error).message}`,
     )
   }
+
+  printProvenance(registry)
 
   const devices = toDeviceEntries(registry.getDevices())
   const client = new OpenNestClient({ devices: registry })
