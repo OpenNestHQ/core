@@ -1,13 +1,12 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import semver from 'semver'
+import { entryChain, isFile, isObject, packageEntry } from './entry.js'
 import { PluginLoadError } from './errors.js'
 import { isPathEntry, parsePluginSpec } from './spec.js'
 import type { PluginSpec } from './spec.js'
 import { checkTrusted } from './trust.js'
-
-const CONDITIONS = ['node', 'import', 'default']
 
 // A candidate folder found but passed over, and why.
 export interface SkippedCandidate {
@@ -41,24 +40,18 @@ export function resolvePluginEntry(
     dir: join(modules, spec.name),
   }))
   const skipped: SkippedCandidate[] = []
+  let refusedByTrust = false
   for (const { modules, dir } of tried) {
     if (!isFile(join(dir, 'package.json'))) continue
-    const untrusted = checkTrusted(trustedDirs(modules, dir, spec.name))
-    if (untrusted !== undefined) {
-      skipped.push({ dir, reason: untrusted })
-      continue
-    }
-    const manifest = readManifest(dir)
-    const mismatch = versionMismatch(manifest, spec)
-    if (mismatch !== undefined) {
-      skipped.push({ dir, reason: mismatch })
-      continue
-    }
-    return { ...resolvePackage(dir, manifest), skipped }
+    const outcome = checkCandidate(modules, dir, spec)
+    if ('file' in outcome) return { ...outcome, skipped }
+    skipped.push({ dir, reason: outcome.reason })
+    if (outcome.trust) refusedByTrust = true
   }
 
   const reasons = new Map(skipped.map(({ dir, reason }) => [dir, reason]))
   const install = spec.range === undefined ? spec.name : `"${entry}"`
+  const prefix = join(resolve(yamlDir), '.opennest', 'plugins')
   throw new PluginLoadError(
     [
       `Cannot find plugin "${entry}". Tried:`,
@@ -66,50 +59,71 @@ export function resolvePluginEntry(
         const reason = reasons.get(dir)
         return `  - ${dir}${reason === undefined ? '' : ` (skipped: ${reason})`}`
       }),
+      ...(refusedByTrust ? [TRUST_HINT] : []),
       'Install it next to your inventory file:',
-      `  npm install ${install}`,
+      `  npm install --prefix "${prefix}" --ignore-scripts ${install}`,
       'or run the MCP server with it:',
       `  npx -p @opennest/mcp -p ${install} opennest-mcp`,
     ].join('\n'),
   )
 }
 
+const TRUST_HINT =
+  'Some copies were refused by the trust rule: fix their owner (chown) or permissions (chmod o-w), or reinstall them.'
+
 // Returns the file a package exposes as its root entry point.
 export function packageEntryFile(packageDir: string): string {
-  return entryFile(packageDir, readManifest(packageDir))
+  const found = packageEntry(packageDir, readManifest(packageDir))
+  if ('error' in found) throw new PluginLoadError(found.error)
+  return found.file
 }
 
-function entryFile(
-  packageDir: string,
-  manifest: Record<string, unknown>,
-): string {
-  const target =
-    exportsTarget(manifest['exports']) ??
-    (typeof manifest['main'] === 'string' ? manifest['main'] : 'index.js')
-  const file = resolve(packageDir, target)
-  if (!isFile(file)) {
-    throw new PluginLoadError(
-      `No entry point for the plugin in ${packageDir}: ${file} is not a file`,
-    )
-  }
-  return file
-}
-
-// A folder holding a package.json: its entry file and version.
-function resolvePackage(
+// A package-name candidate holding a package.json: the plugin it provides,
+// or why it is skipped (and whether the trust rule refused it). The trust
+// of package.json is checked before it is read, the trust of the folders
+// down to the entry and of the entry once the entry is known.
+function checkCandidate(
+  modules: string,
   dir: string,
-  manifest: Record<string, unknown> = readManifest(dir),
+  spec: PluginSpec,
+): Omit<ResolvedPlugin, 'skipped'> | { reason: string; trust: boolean } {
+  const untrusted = checkTrusted([
+    ...trustedDirs(modules, dir, spec.name),
+    join(dir, 'package.json'),
+  ])
+  if (untrusted !== undefined) return { reason: untrusted, trust: true }
+  const manifest = readManifest(dir)
+  const mismatch = versionMismatch(manifest, spec)
+  if (mismatch !== undefined) return { reason: mismatch, trust: false }
+  const found = packageEntry(dir, manifest)
+  if ('error' in found) return { reason: found.error, trust: false }
+  const untrustedEntry = checkTrusted(entryChain(found.realDir, found.realFile))
+  if (untrustedEntry !== undefined) {
+    return { reason: untrustedEntry, trust: true }
+  }
+  return withVersion(found.file, manifest)
+}
+
+function withVersion(
+  file: string,
+  manifest: Record<string, unknown>,
 ): Omit<ResolvedPlugin, 'skipped'> {
-  const file = entryFile(dir, manifest)
   const version = manifest['version']
   return typeof version === 'string' ? { file, version } : { file }
 }
 
+// A path entry: a file, or a folder holding a package.json (its entry must
+// follow Node's rules and stay inside it). The trust rule does not apply.
 function resolvePathEntry(entry: string, yamlDir: string): ResolvedPlugin {
   const path = resolve(yamlDir, entry)
   if (isFile(path)) return { file: path, skipped: [] }
   if (isFile(join(path, 'package.json'))) {
-    return { ...resolvePackage(path), skipped: [] }
+    const manifest = readManifest(path)
+    const found = packageEntry(path, manifest)
+    if ('error' in found) {
+      throw new PluginLoadError(`Cannot load plugin "${entry}": ${found.error}`)
+    }
+    return { ...withVersion(found.file, manifest), skipped: [] }
   }
   throw new PluginLoadError(
     `Cannot load plugin "${entry}": ${path} is neither a file nor a folder with a package.json`,
@@ -197,29 +211,4 @@ function readManifest(packageDir: string): Record<string, unknown> {
     throw new PluginLoadError(`Cannot read ${path}: not a JSON object`)
   }
   return manifest
-}
-
-// The target of the "." export, or undefined when `exports` defines none.
-function exportsTarget(exports: unknown): string | undefined {
-  const isSubpathMap =
-    isObject(exports) && Object.keys(exports).some(key => key.startsWith('.'))
-  return conditionTarget(isSubpathMap ? exports['.'] : exports)
-}
-
-function conditionTarget(value: unknown): string | undefined {
-  if (typeof value === 'string') return value
-  if (!isObject(value)) return undefined
-  for (const condition of CONDITIONS) {
-    const target = conditionTarget(value[condition])
-    if (target !== undefined) return target
-  }
-  return undefined
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isFile(path: string): boolean {
-  return existsSync(path) && statSync(path).isFile()
 }

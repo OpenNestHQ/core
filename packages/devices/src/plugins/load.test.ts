@@ -116,6 +116,12 @@ describe('loadPluginEntries', () => {
     ).resolves.toEqual([])
   })
 
+  it('never matches path entries against skipNames', async () => {
+    writePlugin('p.mjs', '@acme/p')
+    const loaded = await load(['./p.mjs'], ['./p.mjs'])
+    expect(loaded).toHaveLength(1)
+  })
+
   it('matches skipNames on the name without range', async () => {
     await expect(
       load(['@acme/not-installed@^1.0.0'], ['@acme/not-installed']),

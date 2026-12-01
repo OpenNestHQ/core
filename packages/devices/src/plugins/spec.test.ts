@@ -3,6 +3,17 @@ import { PluginLoadError } from './errors.js'
 import { isPathEntry, parsePluginSpec } from './spec.js'
 
 describe('parsePluginSpec', () => {
+  it.each([
+    'C:\\plugins\\x.mjs',
+    'c:/plugins/x.mjs',
+    '.\\x.mjs',
+    '..\\p\\x.mjs',
+  ])('explains Windows-style paths (%s)', entry => {
+    expect(() => parsePluginSpec(entry)).toThrow(
+      `plugin path "${entry}" must use forward slashes and start with ./, ../ or /`,
+    )
+  })
+
   it('parses a bare name', () => {
     expect(parsePluginSpec('opennest-zigbee')).toEqual({
       name: 'opennest-zigbee',

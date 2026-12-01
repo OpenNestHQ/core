@@ -706,6 +706,28 @@ devices: []
       ])
     })
 
+    it('returns a copy of the provenance', async () => {
+      writeFileSync(join(tempDir, 'package.json'), '{}')
+      installPlugin('.opennest/plugins', '1.0.0')
+      installPlugin('.', '2.0.0')
+      const registry = await DeviceRegistry.load(
+        yamlWithEntry('acme-file@^2.0.0'),
+      )
+      const before = structuredClone(registry.getPluginProvenance())
+
+      const returned = registry.getPluginProvenance()
+      const first = returned[0]
+      if (first === undefined) throw new Error('expected a plugin')
+      first.name = 'changed'
+      const skipped = first.skipped[0]
+      if (skipped === undefined) throw new Error('expected a skipped copy')
+      skipped.reason = 'changed'
+      first.skipped.push({ dir: '/x', reason: 'added' })
+      returned.pop()
+
+      expect(registry.getPluginProvenance()).toEqual(before)
+    })
+
     it('records inventory plugins with entry, file and version', async () => {
       const dir = join(tempDir, 'plugin-dir')
       mkdirSync(dir)

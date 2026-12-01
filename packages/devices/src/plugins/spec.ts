@@ -9,6 +9,8 @@ export interface PluginSpec {
 
 const NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/
 const MAX_NAME_LENGTH = 214
+// `C:\x`, `C:/x`, `.\x`, `..\x`: a path written the Windows way.
+const WINDOWS_PATH = /^(?:[A-Za-z]:[\\/]|\.\.?\\)/
 
 // A path entry is resolved relative to the YAML file; anything else is a
 // package name.
@@ -19,6 +21,11 @@ export function isPathEntry(entry: string): boolean {
 // Splits `name@range` on the last `@` that is not at index 0, and checks both
 // parts. For package-name entries only.
 export function parsePluginSpec(entry: string): PluginSpec {
+  if (WINDOWS_PATH.test(entry)) {
+    throw new PluginLoadError(
+      `plugin path "${entry}" must use forward slashes and start with ./, ../ or /`,
+    )
+  }
   const at = entry.lastIndexOf('@')
   const name = at > 0 ? entry.slice(0, at) : entry
   if (!NAME.test(name) || name.length > MAX_NAME_LENGTH) {

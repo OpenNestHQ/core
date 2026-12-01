@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -74,6 +75,9 @@ function errorOf(run: () => unknown): Error {
 
 const posixOnly = it.skipIf(process.getuid === undefined)
 
+const TRUST_HINT =
+  'Some copies were refused by the trust rule: fix their owner (chown) or permissions (chmod o-w), or reinstall them.'
+
 describe('resolvePluginEntry with a path', () => {
   it('resolves a relative .mjs file from the YAML directory', () => {
     writeFile(join(yamlDir, 'p', 'plugin.mjs'))
@@ -139,6 +143,28 @@ describe('resolvePluginEntry with a path', () => {
     )
   })
 
+  it('throws PluginLoadError for a local folder whose main leaves it', () => {
+    writeFile(join(yamlDir, 'x.js'))
+    const dir = writePackage(join(yamlDir, 'local'), 'local', {
+      main: '../x.js',
+    })
+    const { message } = errorOf(() =>
+      resolvePluginEntry('./local', yamlDir, coreDir),
+    )
+    expect(message).toContain(
+      `entry ${join(yamlDir, 'x.js')} is outside the package ${dir}`,
+    )
+  })
+
+  it('throws PluginLoadError for a local folder with an invalid exports target', () => {
+    writeFile(join(yamlDir, 'x.mjs'))
+    writePackage(join(yamlDir, 'local'), 'local', { exports: '../x.mjs' })
+    const { message } = errorOf(() =>
+      resolvePluginEntry('./local', yamlDir, coreDir),
+    )
+    expect(message).toContain('invalid exports target "../x.mjs"')
+  })
+
   it('throws PluginLoadError for a folder without package.json', () => {
     writeFile(join(yamlDir, 'bare', 'index.js'))
     expect(() => resolvePluginEntry('./bare', yamlDir, coreDir)).toThrow(
@@ -200,6 +226,44 @@ describe('packageEntryFile', () => {
     expect(() => packageEntryFile(dir)).toThrow(PluginLoadError)
     expect(() => packageEntryFile(dir)).toThrow(join(dir, 'dist', 'missing.js'))
   })
+
+  it('uses the first valid target of an exports array', () => {
+    const dir = writePackage(
+      join(root, 'pkg'),
+      'pkg',
+      { exports: ['../x.mjs', { require: './c.cjs' }, './a.js', './b.js'] },
+      ['a.js', 'b.js', 'c.cjs'],
+    )
+    expect(packageEntryFile(dir)).toBe(join(dir, 'a.js'))
+  })
+
+  it('does not fall back to main when exports has no matching condition', () => {
+    const dir = writePackage(
+      join(root, 'pkg'),
+      'pkg',
+      { exports: { require: './c.cjs' }, main: './m.js' },
+      ['c.cjs', 'm.js', 'index.js'],
+    )
+    expect(() => packageEntryFile(dir)).toThrow(PluginLoadError)
+    expect(() => packageEntryFile(dir)).toThrow(
+      'no entry for the conditions node, import, default',
+    )
+  })
+
+  it.each(['./../x.mjs', '../x.mjs', '/tmp/x.mjs', './node_modules/x.mjs'])(
+    'rejects the exports target %s',
+    target => {
+      writeFile(join(root, 'x.mjs'))
+      const dir = writePackage(join(root, 'pkg'), 'pkg', { exports: target }, [
+        'index.js',
+        'node_modules/x.mjs',
+      ])
+      expect(() => packageEntryFile(dir)).toThrow(PluginLoadError)
+      expect(() => packageEntryFile(dir)).toThrow(
+        `invalid exports target "${target}"`,
+      )
+    },
+  )
 
   it('throws PluginLoadError for an unreadable package.json', () => {
     const dir = join(root, 'broken')
@@ -355,7 +419,9 @@ describe('resolvePluginEntry with a package name', () => {
     expect(message).toContain(
       `  - ${stale} (skipped: version 0.0.3 does not satisfy ^0.1.0)`,
     )
-    expect(message).toContain('npm install "@acme/x@^0.1.0"')
+    expect(message).toContain(
+      `  npm install --prefix "${join(yamlDir, '.opennest', 'plugins')}" --ignore-scripts "@acme/x@^0.1.0"`,
+    )
     expect(message).toContain(
       'npx -p @opennest/mcp -p "@acme/x@^0.1.0" opennest-mcp',
     )
@@ -400,6 +466,104 @@ describe('resolvePluginEntry with a package name', () => {
     )
   })
 
+  it.each(['./../x.mjs', '../x.mjs', '/tmp/x.mjs'])(
+    'rejects an exports target that leaves the package (%s)',
+    target => {
+      const plugins = join(yamlDir, '.opennest', 'plugins')
+      writeFile(join(plugins, 'node_modules', 'x.mjs'))
+      const bad = installIn(plugins, 'p', { exports: target })
+      const project = installIn(yamlDir, 'p')
+      const resolved = resolvePluginEntry('p', yamlDir, coreDir)
+      expect(resolved.file).toBe(join(project, 'index.js'))
+      expect(resolved.skipped).toEqual([
+        {
+          dir: bad,
+          reason: `invalid exports target "${target}" in ${join(bad, 'package.json')}`,
+        },
+      ])
+    },
+  )
+
+  it('rejects a main that leaves the package', () => {
+    const plugins = join(yamlDir, '.opennest', 'plugins')
+    writeFile(join(plugins, 'x.js'))
+    const bad = installIn(plugins, 'p', { main: '../../x.js' })
+    const { message } = errorOf(() => resolvePluginEntry('p', yamlDir, coreDir))
+    expect(message).toContain(
+      `  - ${bad} (skipped: entry ${join(plugins, 'x.js')} is outside the package ${bad})`,
+    )
+  })
+
+  it('rejects an entry reached through a symlink outside the package', () => {
+    const outside = join(root, 'outside')
+    writeFile(join(outside, 'index.js'))
+    const bad = installIn(join(yamlDir, '.opennest', 'plugins'), 'p', {
+      exports: './dist/index.js',
+    })
+    symlinkSync(outside, join(bad, 'dist'))
+    const project = installIn(yamlDir, 'p')
+    const resolved = resolvePluginEntry('p', yamlDir, coreDir)
+    expect(resolved.file).toBe(join(project, 'index.js'))
+    expect(resolved.skipped[0]?.reason).toBe(
+      `entry ${join(bad, 'dist', 'index.js')} is outside the package ${bad}`,
+    )
+  })
+
+  posixOnly('skips a copy whose package.json is writable by others', () => {
+    const bad = installIn(join(yamlDir, '.opennest', 'plugins'), 'p')
+    chmodSync(join(bad, 'package.json'), 0o666)
+    const project = installIn(yamlDir, 'p')
+    const resolved = resolvePluginEntry('p', yamlDir, coreDir)
+    expect(resolved.file).toBe(join(project, 'index.js'))
+    expect(resolved.skipped).toEqual([
+      {
+        dir: bad,
+        reason: `${join(bad, 'package.json')} is writable by others`,
+      },
+    ])
+  })
+
+  posixOnly('skips a copy whose entry directory is writable by others', () => {
+    const bad = writePackage(
+      join(yamlDir, '.opennest', 'plugins', 'node_modules', 'p'),
+      'p',
+      { exports: './dist/esm/index.js' },
+      ['dist/esm/index.js'],
+    )
+    loosen(join(bad, 'dist'))
+    const project = installIn(yamlDir, 'p')
+    const resolved = resolvePluginEntry('p', yamlDir, coreDir)
+    expect(resolved.file).toBe(join(project, 'index.js'))
+    expect(resolved.skipped[0]?.reason).toBe(
+      `${join(bad, 'dist')} is writable by others`,
+    )
+  })
+
+  posixOnly('skips a copy whose entry file is writable by others', () => {
+    const bad = installIn(join(yamlDir, '.opennest', 'plugins'), 'p')
+    chmodSync(join(bad, 'index.js'), 0o646)
+    const project = installIn(yamlDir, 'p')
+    const resolved = resolvePluginEntry('p', yamlDir, coreDir)
+    expect(resolved.file).toBe(join(project, 'index.js'))
+    expect(resolved.skipped[0]?.reason).toBe(
+      `${join(bad, 'index.js')} is writable by others`,
+    )
+  })
+
+  posixOnly('adds a trust hint when a copy was refused', () => {
+    loosen(installIn(yamlDir, 'p'))
+    const { message } = errorOf(() => resolvePluginEntry('p', yamlDir, coreDir))
+    expect(message.split('\n')).toContain(TRUST_HINT)
+  })
+
+  it('adds no trust hint when copies were skipped for their version only', () => {
+    installIn(yamlDir, 'p', { version: '1.0.0' })
+    const { message } = errorOf(() =>
+      resolvePluginEntry('p@^2.0.0', yamlDir, coreDir),
+    )
+    expect(message).not.toContain('trust rule')
+  })
+
   it('rejects an invalid package name', () => {
     const { message } = errorOf(() =>
       resolvePluginEntry('foo/../../bar', yamlDir, coreDir),
@@ -418,9 +582,11 @@ describe('resolvePluginEntry with a package name', () => {
       `  - ${join(yamlDir, 'node_modules', '@acme/missing')}`,
       `  - ${join(root, 'core', 'node_modules', '@acme/missing')}`,
     ])
-    expect(message).toContain('npm install @acme/missing')
-    expect(message).toContain(
-      'npx -p @opennest/mcp -p @acme/missing opennest-mcp',
-    )
+    expect(message.split('\n').slice(-4)).toEqual([
+      'Install it next to your inventory file:',
+      `  npm install --prefix "${join(yamlDir, '.opennest', 'plugins')}" --ignore-scripts @acme/missing`,
+      'or run the MCP server with it:',
+      '  npx -p @opennest/mcp -p @acme/missing opennest-mcp',
+    ])
   })
 })

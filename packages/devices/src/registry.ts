@@ -145,7 +145,10 @@ export class DeviceRegistry {
   // The plugins of this registry: those passed in code first, then those
   // imported from the inventory, in `plugins:` order.
   getPluginProvenance(): PluginProvenance[] {
-    return [...this.provenance]
+    return this.provenance.map(p => ({
+      ...p,
+      skipped: p.skipped.map(s => ({ ...s })),
+    }))
   }
 
   getPromptDefinitions(): PromptDefinitions {
