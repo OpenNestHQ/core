@@ -13,6 +13,8 @@ export type Token =
 
 const WORD_CHAR = /[A-Za-z0-9_.:-]/
 const NUMBER = /^-?\d+(\.\d+)?$/
+/** A word starting like a number must be a valid number, time or date. */
+const NUMBER_LIKE = /^-?\d/
 const TIME_SHAPE = /^\d+:\d+$/
 const TIME = /^(\d{2}):(\d{2})$/
 const DATE_SHAPE = /^\d+-\d+-\d+$/
@@ -87,6 +89,12 @@ function classify(text: string, column: number): Token {
       )
     }
     return { kind: 'date', value: text, column }
+  }
+  if (NUMBER_LIKE.test(text)) {
+    throw new RuleSyntaxError(
+      `Malformed number "${text}" (expected a number such as 19 or -2.5, a time HH:MM or a date YYYY-MM-DD)`,
+      column,
+    )
   }
   return { kind: 'word', text, column }
 }

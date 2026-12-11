@@ -24,6 +24,12 @@ describe('createClock', () => {
     })
   })
 
+  it('accepts explicitly undefined options (exactOptionalPropertyTypes)', () => {
+    const inventory: { timezone?: string | undefined } = { timezone: undefined }
+    const clock = createClock({ timezone: inventory.timezone, now: undefined })
+    expect(clock.now().date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  })
+
   it('rejects an invalid timezone', () => {
     expect(() => createClock({ timezone: 'Mars/Olympus' })).toThrow(RangeError)
     expect(() => createClock({ timezone: 'Mars/Olympus' })).toThrow(

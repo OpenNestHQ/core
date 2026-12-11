@@ -42,7 +42,7 @@ export type ComparisonOperator = '==' | '!=' | '<' | '>' | '<=' | '>='
 
 /** Right-hand side of `in`: a list literal or a list variable (`device.tags`). */
 export type InTarget =
-  | { kind: 'list'; items: Literal[]; column: number }
+  | { kind: 'list'; items: Literal[]; itemColumns: number[]; column: number }
   | { kind: 'var'; name: 'device.tags' | 'device.owners'; column: number }
 
 /** A parsed and checked rule condition. Build it with `parseCondition`. */

@@ -95,6 +95,27 @@ describe('parseCondition', () => {
     })
   })
 
+  it('accepts the closed vocabularies of action and weekday', () => {
+    expect(() =>
+      parseCondition('weekday in [mon, tue, wed, thu, fri, sat, sun]'),
+    ).not.toThrow()
+    expect(() =>
+      parseCondition('action in [set, increment, read, invoke]'),
+    ).not.toThrow()
+    expect(() =>
+      parseCondition("weekday != 'sun' and action == set"),
+    ).not.toThrow()
+  })
+
+  it('lists the allowed values of a closed vocabulary', () => {
+    expect(() => parseCondition('weekday == monday')).toThrow(
+      /mon, tue, wed, thu, fri, sat, sun/,
+    )
+    expect(() => parseCondition('action == write')).toThrow(
+      /set, increment, read, invoke/,
+    )
+  })
+
   it('treats unknown bare words as string literals', () => {
     expect(parseCondition('device.type == thermostat')).toMatchObject({
       right: {
@@ -126,7 +147,8 @@ describe('parseCondition', () => {
     ['device.type ==', 15],
     ['device.typ == tv', 1],
     ['time > 5', 1],
-    ['time between 22h00 and 07:00', 1],
+    // a number-like bare word is rejected where it stands
+    ['time between 22h00 and 07:00', 14],
     ['args == 3', 1],
     ['args. == 3', 1],
     ['device == tv', 1],
@@ -143,6 +165,20 @@ describe('parseCondition', () => {
     ['', 1],
     ['action == ==', 11],
     ['action # set', 8],
+    // closed vocabularies: a misspelled value would never match
+    ['weekday == monday', 12],
+    ['weekday == Mon', 12],
+    ['weekday != sunday', 12],
+    ['action == write', 11],
+    ['write == action', 1],
+    ['action in [set, write]', 17],
+    ['weekday not in [sat, Sun]', 22],
+    // number-like words that are not numbers, times or dates
+    ['value == 21.', 10],
+    ['value == 1e5', 10],
+    ['value == -2x', 10],
+    ['value == +3', 10],
+    ['date == 2026-12-24T10', 9],
   ])(
     'reports unknown variables and impossible comparisons with a column (%s)',
     (source, column) => {

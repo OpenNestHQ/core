@@ -15,9 +15,9 @@ export interface Clock {
 
 export interface ClockOptions {
   /** IANA time zone (e.g. `Europe/Paris`). Default: the machine's. */
-  timezone?: string
+  timezone?: string | undefined
   /** Injectable current instant. Default: `() => new Date()`. */
-  now?: () => Date
+  now?: (() => Date) | undefined
 }
 
 const WEEKDAYS: Record<string, Weekday> = {

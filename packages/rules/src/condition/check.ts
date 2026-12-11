@@ -21,6 +21,12 @@ const VARIABLE_TYPES: Record<VariableName, readonly StaticType[]> = {
 
 const ORDERED: readonly StaticType[] = ['number', 'time', 'date']
 
+/** Variables whose values form a closed set: any other string never matches. */
+const CLOSED_VOCABULARIES: Partial<Record<VariableName, readonly string[]>> = {
+  action: ['set', 'increment', 'read', 'invoke'],
+  weekday: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+}
+
 /**
  * Static checks: rejects comparisons that can never be true because of the
  * static types of their operands (e.g. `time > 5`, `device.type < 3`,
@@ -40,6 +46,10 @@ export function checkCondition(condition: Condition): void {
       const { left, right, op } = condition
       rejectList(left)
       rejectList(right)
+      if (op === '==' || op === '!=') {
+        checkVocabulary(left, right)
+        checkVocabulary(right, left)
+      }
       const common = intersect(typesOf(left), typesOf(right))
       if (op === '==' && common.length === 0) {
         throw impossible(
@@ -77,6 +87,15 @@ export function checkCondition(condition: Condition): void {
     case 'in': {
       const { left, right, negated } = condition
       rejectList(left)
+      if (right.kind === 'list') {
+        right.items.forEach((item, index) =>
+          checkVocabulary(left, {
+            kind: 'literal',
+            value: item,
+            column: right.itemColumns[index] ?? right.column,
+          }),
+        )
+      }
       const itemTypes: StaticType[] =
         right.kind === 'var' ? ['string'] : right.items.map(item => item.type)
       if (
@@ -89,6 +108,22 @@ export function checkCondition(condition: Condition): void {
       return
     }
   }
+}
+
+/**
+ * Rejects a string literal compared with a closed-vocabulary variable
+ * (`action`, `weekday`) when it is not one of its values: the comparison
+ * would silently never match. The error column is the literal's.
+ */
+function checkVocabulary(variable: Operand, literal: Operand): void {
+  if (variable.kind !== 'var' || literal.kind !== 'literal') return
+  const allowed = CLOSED_VOCABULARIES[variable.name]
+  if (allowed === undefined || literal.value.type !== 'string') return
+  if (allowed.includes(literal.value.value)) return
+  throw new RuleSyntaxError(
+    `Unknown ${variable.name} "${literal.value.value}" (expected one of ${allowed.join(', ')})`,
+    literal.column,
+  )
 }
 
 function typesOf(operand: Operand): readonly StaticType[] {

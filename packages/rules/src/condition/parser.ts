@@ -126,15 +126,20 @@ class Parser {
     if (token.kind === 'punct' && token.text === '[') {
       this.index++
       const items: Literal[] = []
-      if (!this.isPunct(']')) {
+      const itemColumns: number[] = []
+      const pushItem = () => {
+        itemColumns.push(this.peek().column)
         items.push(this.parseLiteral())
+      }
+      if (!this.isPunct(']')) {
+        pushItem()
         while (this.isPunct(',')) {
           this.index++
-          items.push(this.parseLiteral())
+          pushItem()
         }
       }
       this.expectPunct(']')
-      return { kind: 'list', items, column: token.column }
+      return { kind: 'list', items, itemColumns, column: token.column }
     }
     const operand = this.parseOperand()
     if (
