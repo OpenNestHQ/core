@@ -93,7 +93,7 @@ export type ToolResult =
       status: 'blocked'
       error: { code: BlockedCode; message: string; interactionType?: string }
     }
-  | { status: 'failed'; error: ToolError }
+  | { status: 'failed'; error: ToolError; adjustments?: Adjustment[] }
 
 export function toMissingParameterSummary(
   param: MissingParameter,
@@ -224,20 +224,26 @@ export function toToolResult(
     return { status: 'waiting_for_user', interaction: prompt }
   }
 
-  if (result.status === 'error' || result.errors.length > 0) {
-    const message = result.errors.map(error => error.message).join('; ')
-    return failed(
-      'execution_failed',
-      message === '' ? 'Execution failed' : message,
-    )
-  }
-
   // `executed` is the whole session history; keep only this program's tail.
   const executed = result.executed.slice(options?.executedFrom ?? 0)
-  const deviceFailures = collectDeviceFailures(executed)
   const adjustments = (options?.adjustments ?? []).filter(adjustment =>
     wasWritten(executed, adjustment),
   )
+
+  if (result.status === 'error' || result.errors.length > 0) {
+    const message = result.errors.map(error => error.message).join('; ')
+    // Rewrites written before the failing statement are still reported.
+    return {
+      status: 'failed',
+      error: {
+        code: 'execution_failed',
+        message: message === '' ? 'Execution failed' : message,
+      },
+      ...(adjustments.length > 0 ? { adjustments } : {}),
+    }
+  }
+
+  const deviceFailures = collectDeviceFailures(executed)
   return {
     status: 'completed',
     result: { status: result.status, executed, errors: result.errors },
@@ -260,9 +266,17 @@ function wasWritten(
       change =>
         change.deviceId === adjustment.deviceId &&
         change.property === adjustment.property &&
-        change.newValue === adjustment.applied,
+        sameWrittenValue(adjustment.applied, change.newValue),
     ),
   )
+}
+
+// `applied` keeps the rule's literal (`'off'`), but the VM writes `on`/`off`
+// to boolean (or untyped) properties as `true`/`false`.
+function sameWrittenValue(applied: number | string, written: unknown): boolean {
+  if (applied === 'on' && written === true) return true
+  if (applied === 'off' && written === false) return true
+  return applied === written
 }
 
 function collectDeviceFailures(

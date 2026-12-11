@@ -293,6 +293,39 @@ describe('catalog middlewares', () => {
     ).toBeGreaterThan(0)
   })
 
+  it('asks one confirmation per device of an @all statement', async () => {
+    const h = harness(log => [
+      confirmRule(base(log, 'rule:0:confirm', 'device.type == thermostat'), {
+        message: compileTemplate('Set {device} to {value}?'),
+      }),
+    ])
+    const first = await h.run('$t = @all(thermostat[*])\n$t.temperature = 21')
+    expect(first.interaction).toMatchObject({ type: 'confirmation' })
+    const second = await h.resume({
+      interactionId: interactionId(first),
+      type: 'confirmation',
+      confirmed: true,
+    })
+    expect(second.interaction).toMatchObject({ type: 'confirmation' })
+    expect(second.interaction!.message).not.toBe(first.interaction!.message)
+    expect(
+      [first, second].map(r => (r.interaction as { message: string }).message),
+    ).toEqual(
+      expect.arrayContaining([
+        'Set Living Room Thermostat to 21?',
+        'Set Bedroom Thermostat to 21?',
+      ]),
+    )
+    const done = await h.resume({
+      interactionId: interactionId(second),
+      type: 'confirmation',
+      confirmed: true,
+    })
+    expect(done.status).toBe('success')
+    expect(h.read('thermostat_living_room', 'temperature')).toBe(21)
+    expect(h.read('thermostat_bedroom', 'temperature')).toBe(21)
+  })
+
   it('applies the outcome of a choice option', async () => {
     const h = harness(log => [
       askRule(

@@ -388,6 +388,9 @@ function readAsk(
       )
     }
     const options = Object.entries(rawOptions).map(([value, raw]) => {
+      if (value === '') {
+        throw new RulesConfigError(optionsPath, 'option keys must not be empty')
+      }
       const optionPath = `${optionsPath}.${value}`
       const option = requireObject(raw, optionPath)
       checkKeys(option, ['label', 'then'], optionPath)

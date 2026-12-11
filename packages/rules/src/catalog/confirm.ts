@@ -23,6 +23,10 @@ let nextId = 0
  * `use: confirm` — pauses with a `confirmation` interaction; no → blocked.
  * The answer covers one program run, statement, device and action (the
  * pipeline is replayed on resume and then finds it).
+ *
+ * Statements nested in one `@if` share a cursor (the same limitation as the
+ * VM's `ask()`), so an identical confirm (same device, action and target)
+ * met again in the same `@if` reuses the first answer.
  */
 export function confirmRule(
   base: RuleBase,

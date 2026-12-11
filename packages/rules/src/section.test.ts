@@ -149,6 +149,16 @@ describe('parseRules', () => {
       'middlewares[0].question.options',
     ],
     [
+      'an empty option key',
+      [
+        {
+          use: 'ask',
+          question: { ...choice, options: { '': { label: 'Empty' } } },
+        },
+      ],
+      'middlewares[0].question.options',
+    ],
+    [
       'an option without a label',
       [{ use: 'ask', question: { ...choice, options: { a: {} } } }],
       'middlewares[0].question.options.a.label',

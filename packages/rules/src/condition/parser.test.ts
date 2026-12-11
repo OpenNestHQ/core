@@ -185,4 +185,35 @@ describe('parseCondition', () => {
       expect(columnOf(source)).toBe(column)
     },
   )
+
+  it.each([
+    ['proprety == temperature', 1],
+    ['methd == unlock', 1],
+    ['weekdy == sat', 1],
+    ['not (proprety == temperature)', 6],
+    ['foo in [a, b]', 1],
+    ['bar not in [a, b]', 1],
+    ['5 between 1 and 10', 1],
+    ['action == set and 3 < 4', 19],
+  ])('rejects a comparison between two literals (%s)', (source, column) => {
+    let error: unknown
+    try {
+      parseCondition(source)
+    } catch (caught) {
+      error = caught
+    }
+    expect(error).toBeInstanceOf(RuleSyntaxError)
+    expect((error as RuleSyntaxError).column).toBe(column)
+    expect((error as RuleSyntaxError).message).toBe(
+      `compares two literals; did you mean a variable? (known: device.id, device.type, device.room, device.name, device.tags, device.owners, action, property, method, value, args.<name>, time, weekday, date) (column ${column})`,
+    )
+  })
+
+  it('still accepts comparisons with a variable on either side', () => {
+    expect(() => parseCondition('property == temperature')).not.toThrow()
+    expect(() => parseCondition('thermostat == device.type')).not.toThrow()
+    expect(() => parseCondition('args.level > 3')).not.toThrow()
+    expect(() => parseCondition('vip in device.tags')).not.toThrow()
+    expect(() => parseCondition('22 between value and 30')).not.toThrow()
+  })
 })

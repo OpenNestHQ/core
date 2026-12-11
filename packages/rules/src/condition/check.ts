@@ -44,6 +44,7 @@ export function checkCondition(condition: Condition): void {
       return
     case 'compare': {
       const { left, right, op } = condition
+      rejectLiterals(left, [left, right])
       rejectList(left)
       rejectList(right)
       if (op === '==' || op === '!=') {
@@ -71,6 +72,7 @@ export function checkCondition(condition: Condition): void {
     }
     case 'between': {
       const { subject, low, high } = condition
+      rejectLiterals(subject, [subject, low, high])
       for (const operand of [subject, low, high]) rejectList(operand)
       const common = intersect(
         intersect(typesOf(subject), typesOf(low)),
@@ -86,6 +88,7 @@ export function checkCondition(condition: Condition): void {
     }
     case 'in': {
       const { left, right, negated } = condition
+      if (right.kind === 'list') rejectLiterals(left, [left])
       rejectList(left)
       if (right.kind === 'list') {
         right.items.forEach((item, index) =>
@@ -123,6 +126,22 @@ function checkVocabulary(variable: Operand, literal: Operand): void {
   throw new RuleSyntaxError(
     `Unknown ${variable.name} "${literal.value.value}" (expected one of ${allowed.join(', ')})`,
     literal.column,
+  )
+}
+
+const KNOWN_VARIABLES =
+  'device.id, device.type, device.room, device.name, device.tags, device.owners, action, property, method, value, args.<name>, time, weekday, date'
+
+/**
+ * Rejects a comparison with no variable on either side: its result never
+ * depends on the action, so it is almost always a misspelled variable
+ * (`proprety == temperature`). The error column is the left operand's.
+ */
+function rejectLiterals(left: Operand, operands: readonly Operand[]): void {
+  if (operands.some(operand => operand.kind !== 'literal')) return
+  throw new RuleSyntaxError(
+    `compares two literals; did you mean a variable? (known: ${KNOWN_VARIABLES})`,
+    left.column,
   )
 }
 

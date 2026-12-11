@@ -172,6 +172,12 @@ ${middlewares}`
     use: block
     when: device.type == camera
     config: { reason: no cameras }
+  - id: camera-power
+    use: block
+    when: |
+      device.type == camera
+        and   property == power
+    config: { reason: no power changes }
 `)
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const shutdown = await runCli({ OPENNEST_YAML: path })
@@ -179,6 +185,10 @@ ${middlewares}`
     const lines = spy.mock.calls.map(([line]) => line)
     expect(lines).toContain(
       'OpenNest rule rule:camera-guard (block) when device.type == camera',
+    )
+    // a multi-line condition stays on one line
+    expect(lines).toContain(
+      'OpenNest rule rule:camera-power (block) when device.type == camera and property == power',
     )
   })
 

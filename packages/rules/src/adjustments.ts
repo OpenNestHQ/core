@@ -21,7 +21,7 @@ interface ProgramEntry {
 /**
  * Rewrites made by the rule middlewares, keyed by `programId`. The pipeline is
  * replayed on every resume, so a rewrite is recorded once per program run,
- * statement (`cursor`), device and rule, even after `take`. Keeps the
+ * statement (`cursor`), device, property and rule, even after `take`. Keeps the
  * {@link MAX_PROGRAMS} most recently recorded programs.
  */
 export class AdjustmentLog {
@@ -29,7 +29,12 @@ export class AdjustmentLog {
 
   record(programId: string, cursor: number, adjustment: Adjustment): void {
     const entry = this.touch(programId)
-    const key = JSON.stringify([cursor, adjustment.deviceId, adjustment.rule])
+    const key = JSON.stringify([
+      cursor,
+      adjustment.deviceId,
+      adjustment.property,
+      adjustment.rule,
+    ])
     if (entry.seen.has(key)) return
     entry.seen.add(key)
     entry.pending.push({ ...adjustment })

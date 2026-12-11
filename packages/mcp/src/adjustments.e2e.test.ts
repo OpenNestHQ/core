@@ -73,4 +73,119 @@ describe('adjustments end to end', () => {
       ],
     })
   })
+
+  async function setup(
+    devices: Array<Omit<Device, 'driver'> & { state: Record<string, unknown> }>,
+    section: unknown[],
+  ) {
+    const driver = new MockDriver()
+    await driver.init({})
+    const list: Device[] = devices.map(({ state, ...device }) => {
+      driver.seed(device.id, state)
+      return { ...device, driver }
+    })
+    const rules = parseRules(section)
+    const client = new OpenNestClient({
+      devices: list,
+      middleware: rules.middleware,
+    })
+    const runtime = createGuardedRuntime(client, {
+      takeAdjustments: rules.takeAdjustments,
+    })
+    return { driver, runtime }
+  }
+
+  it('reports an off rewrite written as a boolean', async () => {
+    const { driver, runtime } = await setup(
+      [
+        {
+          id: 'light_living_room',
+          type: 'light',
+          room: 'living_room',
+          name: 'Living Room Light',
+          driverConfig: { properties: { power: { type: 'boolean' } } },
+          state: { power: false },
+        },
+      ],
+      [
+        {
+          id: 'lights-off',
+          use: 'set',
+          when: 'device.type == light and property == power',
+          config: { value: 'off' },
+        },
+      ],
+    )
+
+    const done = await runtime.runDsl('light[living_room].power = on')
+    expect(driver.getStore().get('light_living_room')?.get('power')).toBe(false)
+    expect(done).toMatchObject({
+      status: 'completed',
+      adjustments: [
+        {
+          deviceId: 'light_living_room',
+          property: 'power',
+          requested: 'on',
+          applied: 'off',
+          rule: 'rule:lights-off',
+        },
+      ],
+    })
+  })
+
+  it('reports the rewrites written before a later statement fails', async () => {
+    const { runtime } = await setup(
+      [
+        {
+          id: 'thermostat_living_room',
+          type: 'thermostat',
+          room: 'living_room',
+          name: 'Living Room Thermostat',
+          driverConfig: {},
+          state: { temperature: 20 },
+        },
+        {
+          id: 'camera_living_room',
+          type: 'camera',
+          room: 'living_room',
+          name: 'Living Room Camera',
+          driverConfig: {},
+          state: { power: true },
+        },
+      ],
+      [
+        {
+          id: 'temperature-cap',
+          use: 'clamp',
+          when: 'device.type == thermostat',
+          config: { max: 24 },
+        },
+        {
+          id: 'camera-guard',
+          use: 'block',
+          when: 'device.type == camera',
+          config: { reason: 'Cameras stay on' },
+        },
+      ],
+    )
+
+    const failed = await runtime.runDsl(
+      'thermostat[living_room].temperature = 28\ncamera[living_room].power = off',
+    )
+    expect(failed).toMatchObject({
+      status: 'failed',
+      error: {
+        message: expect.stringContaining('Cameras stay on'),
+      },
+      adjustments: [
+        {
+          deviceId: 'thermostat_living_room',
+          property: 'temperature',
+          requested: 28,
+          applied: 24,
+          rule: 'rule:temperature-cap',
+        },
+      ],
+    })
+  })
 })

@@ -14,15 +14,17 @@ function adjustment(overrides: Partial<Adjustment> = {}): Adjustment {
 }
 
 describe('AdjustmentLog', () => {
-  it('dedupes on program, statement, device and rule', () => {
+  it('dedupes on program, statement, device, property and rule', () => {
     const log = new AdjustmentLog()
     log.record('p1', 0, adjustment())
     log.record('p1', 0, adjustment())
     log.record('p1', 1, adjustment())
     log.record('p1', 0, adjustment({ deviceId: 'thermostat_bedroom' }))
     log.record('p1', 0, adjustment({ rule: 'rule:1:set' }))
+    // one `@if` shares a cursor: two properties of one device are both kept
+    log.record('p1', 0, adjustment({ property: 'target' }))
     log.record('p2', 0, adjustment())
-    expect(log.take('p1')).toHaveLength(4)
+    expect(log.take('p1')).toHaveLength(5)
     expect(log.take('p2')).toHaveLength(1)
   })
 

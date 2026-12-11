@@ -85,8 +85,10 @@ function printProvenance(registry: DeviceRegistry): void {
 // Names, kinds and conditions only: the rule config (secrets) is never printed.
 function printRules(rules: Rules): void {
   for (const { name, use, when } of rules.summaries) {
+    // A multi-line YAML condition stays on one stderr line.
+    const condition = when?.trim().split(/\s+/).join(' ')
     console.error(
-      `OpenNest rule ${name} (${use})${when ? ` when ${when}` : ''}`,
+      `OpenNest rule ${name} (${use})${condition ? ` when ${condition}` : ''}`,
     )
   }
 }
