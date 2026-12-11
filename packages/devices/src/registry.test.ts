@@ -141,6 +141,20 @@ devices:
 `
 
 describe('DeviceRegistry', () => {
+  describe('getInventory', () => {
+    it('exposes the parsed inventory, unknown sections included', async () => {
+      const path = writeTempYaml(
+        `${TEST_YAML}\ntimezone: Europe/Paris\nmiddlewares:\n  - use: block\n`,
+      )
+      const registry = await DeviceRegistry.load(path)
+      const inventory = registry.getInventory()
+
+      expect(inventory.timezone).toBe('Europe/Paris')
+      expect(inventory.middlewares).toEqual([{ use: 'block' }])
+      expect(inventory.devices).toHaveLength(2)
+    })
+  })
+
   describe('load', () => {
     it('should load devices from a YAML file', async () => {
       const path = writeTempYaml(TEST_YAML)

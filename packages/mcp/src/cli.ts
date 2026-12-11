@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { DeviceRegistry } from '@opennest/devices'
 import type { Device } from '@opennest/devices'
+import { parseRules } from '@opennest/rules'
+import type { Rules } from '@opennest/rules'
 import { OpenNestClient } from '@opennest/sdk'
 import { DEFAULT_MAX_FAILED_RESUMES } from './runtime.js'
 import { createOpenNestServer } from './server.js'
@@ -80,6 +82,15 @@ function printProvenance(registry: DeviceRegistry): void {
   }
 }
 
+// Names, kinds and conditions only: the rule config (secrets) is never printed.
+function printRules(rules: Rules): void {
+  for (const { name, use, when } of rules.summaries) {
+    console.error(
+      `OpenNest rule ${name} (${use})${when ? ` when ${when}` : ''}`,
+    )
+  }
+}
+
 export interface CliOptions {
   /** Called once the transport closed and the client was released. */
   onClosed?: () => void
@@ -108,8 +119,26 @@ export async function runCli(
 
   printProvenance(registry)
 
+  const inventory = registry.getInventory()
+  let rules: Rules
+  try {
+    rules = parseRules(inventory.middlewares, {
+      timezone: inventory.timezone,
+      env,
+    })
+  } catch (error) {
+    await registry.close().catch(() => {})
+    throw new CliConfigError(
+      `Invalid middlewares in ${yamlPath}: ${(error as Error).message}`,
+    )
+  }
+  printRules(rules)
+
   const devices = toDeviceEntries(registry.getDevices())
-  const client = new OpenNestClient({ devices: registry })
+  const client = new OpenNestClient({
+    devices: registry,
+    middleware: rules.middleware,
+  })
   try {
     await client.whenReady()
   } catch (error) {
@@ -127,7 +156,12 @@ export async function runCli(
     return closing
   }
 
-  const server = createOpenNestServer({ client, devices, maxFailedResumes })
+  const server = createOpenNestServer({
+    client,
+    devices,
+    maxFailedResumes,
+    takeAdjustments: rules.takeAdjustments,
+  })
   // The host closing stdin closes the transport: release the drivers.
   server.server.onclose = () => {
     void shutdown().then(() => options.onClosed?.())

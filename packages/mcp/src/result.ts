@@ -3,6 +3,7 @@ import type {
   SuggestionSummary,
   UserInteraction,
 } from '@opennest/sdk'
+import type { Adjustment } from '@opennest/rules'
 import type { MissingParameter } from '@opennest/vm'
 import type { SessionSummary } from './session.js'
 
@@ -84,6 +85,7 @@ export type ToolResult =
       result?: RunResultSummary
       session?: SessionSummary
       deviceFailures?: DeviceFailure[]
+      adjustments?: Adjustment[]
       suggestions?: SuggestionPrompt[]
     }
   | { status: 'waiting_for_user'; interaction: InteractionPrompt }
@@ -209,7 +211,7 @@ function failed(code: string, message: string): ToolResult {
  */
 export function toToolResult(
   result: RunResult,
-  options?: { executedFrom?: number },
+  options?: { executedFrom?: number; adjustments?: Adjustment[] },
 ): ToolResult {
   if (result.interaction !== null) {
     const prompt = toInteractionPrompt(result.interaction)
@@ -233,14 +235,34 @@ export function toToolResult(
   // `executed` is the whole session history; keep only this program's tail.
   const executed = result.executed.slice(options?.executedFrom ?? 0)
   const deviceFailures = collectDeviceFailures(executed)
+  const adjustments = (options?.adjustments ?? []).filter(adjustment =>
+    wasWritten(executed, adjustment),
+  )
   return {
     status: 'completed',
     result: { status: result.status, executed, errors: result.errors },
     ...(deviceFailures.length > 0 ? { deviceFailures } : {}),
+    ...(adjustments.length > 0 ? { adjustments } : {}),
     ...(result.suggestions !== undefined && result.suggestions.length > 0
       ? { suggestions: result.suggestions.map(toSuggestionPrompt) }
       : {}),
   }
+}
+
+// A rewrite is reported only when the value it produced was really written
+// (the same device, property and value appear among the executed changes).
+function wasWritten(
+  executed: RunResult['executed'],
+  adjustment: Adjustment,
+): boolean {
+  return executed.some(entry =>
+    (entry.changes ?? []).some(
+      change =>
+        change.deviceId === adjustment.deviceId &&
+        change.property === adjustment.property &&
+        change.newValue === adjustment.applied,
+    ),
+  )
 }
 
 function collectDeviceFailures(

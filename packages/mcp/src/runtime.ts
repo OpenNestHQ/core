@@ -7,6 +7,7 @@ import type {
   SuggestionSummary,
   UserInteraction,
 } from '@opennest/sdk'
+import type { Adjustment } from '@opennest/rules'
 import { toToolResult } from './result.js'
 import type { BlockedCode, ToolResult } from './result.js'
 
@@ -120,10 +121,32 @@ function classifyFeedback(feedback: DSLFeedback): ToolResult | null {
 
 export function createGuardedRuntime(
   client: InteractionClient,
-  options?: { maxFailedResumes?: number },
+  options?: {
+    maxFailedResumes?: number
+    takeAdjustments?: (programId: string) => Adjustment[]
+  },
 ): GuardedRuntime {
   const maxFailedResumes =
     options?.maxFailedResumes ?? DEFAULT_MAX_FAILED_RESUMES
+  const takeAdjustments = options?.takeAdjustments
+
+  // Always drain the log after a core call, so a later result never reports
+  // the rewrites of a program that is already over.
+  const drainAdjustments = (): Adjustment[] => {
+    if (takeAdjustments === undefined) return []
+    try {
+      return takeAdjustments(client.getSession().programId)
+    } catch {
+      return []
+    }
+  }
+  const projectResult = (
+    result: RunResult,
+    executedFrom: number,
+  ): ToolResult => {
+    const adjustments = drainAdjustments()
+    return toToolResult(result, { executedFrom, adjustments })
+  }
   let failedResumes = 0
   // Invalid-answer counters per suggestion id, separate from `respond`'s.
   const failedSuggestions = new Map<string, number>()
@@ -165,7 +188,7 @@ export function createGuardedRuntime(
     failedResumes = 0
     // A new command drops every open suggestion, and their counters.
     failedSuggestions.clear()
-    return toToolResult(result, { executedFrom: executedBaseline })
+    return projectResult(result, executedBaseline)
   }
 
   const check = async (dsl: string): Promise<ToolResult> => {
@@ -218,6 +241,7 @@ export function createGuardedRuntime(
       code !== undefined &&
       RETRYABLE_CODES.includes(code)
     ) {
+      drainAdjustments()
       failedResumes += 1
       if (failedResumes > maxFailedResumes) {
         try {
@@ -236,7 +260,7 @@ export function createGuardedRuntime(
       )
     }
     failedResumes = 0
-    return toToolResult(result, { executedFrom: executedBaseline })
+    return projectResult(result, executedBaseline)
   }
 
   const answerSuggestion = async (
@@ -269,6 +293,7 @@ export function createGuardedRuntime(
       code !== undefined &&
       SUGGESTION_ERROR_CODES.includes(code)
     ) {
+      drainAdjustments()
       const message = result.errors.map(error => error.message).join('; ')
       if (code !== 'invalid_response') {
         // A wrong answer type spends no budget and leaves the counter as is.
@@ -289,7 +314,7 @@ export function createGuardedRuntime(
       return failedResult(code, message)
     }
     failedSuggestions.delete(id)
-    return toToolResult(result, { executedFrom: executedBaseline })
+    return projectResult(result, executedBaseline)
   }
 
   return { runDsl, check, respond, answerSuggestion }

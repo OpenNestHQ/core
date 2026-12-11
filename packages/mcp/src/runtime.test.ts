@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import type { Adjustment } from '@opennest/rules'
 import type {
   DSLFeedback,
   ExecutedStatementSummary,
@@ -156,7 +157,7 @@ function fakeClient(pending: UserInteraction | null) {
   const answerSuggestion =
     vi.fn<(id: string, answer: SuggestionResponse) => Promise<RunResult>>()
   const dismissSuggestion = vi.fn<(id: string) => boolean>(() => true)
-  const session = { history: [] as unknown[] }
+  const session = { history: [] as unknown[], programId: 'prog_1' }
   const getSession = vi.fn(() => session as unknown as Session)
   const client: InteractionClient = {
     getSession,
@@ -186,6 +187,106 @@ function fakeClient(pending: UserInteraction | null) {
 }
 
 describe('createGuardedRuntime', () => {
+  describe('adjustments', () => {
+    const clamp = {
+      deviceId: 'tv_living_room',
+      property: 'volume',
+      requested: 90,
+      applied: 40,
+      rule: 'rule:volume-cap',
+    }
+    const volumeExecuted: ExecutedStatementSummary[] = [
+      {
+        statement,
+        resolvedDevices: [
+          {
+            id: 'tv_living_room',
+            type: 'tv',
+            room: 'living_room',
+            name: 'Living Room TV',
+          },
+        ],
+        changes: [
+          {
+            deviceId: 'tv_living_room',
+            property: 'volume',
+            oldValue: 10,
+            newValue: 40,
+          },
+        ],
+      },
+    ]
+
+    it('adds adjustments to a completed result when the change was written', async () => {
+      const { client, runDsl } = fakeClient(null)
+      const takeAdjustments = vi
+        .fn<(programId: string) => Adjustment[]>()
+        .mockReturnValue([clamp])
+      const runtime = createGuardedRuntime(client, { takeAdjustments })
+      runDsl.mockResolvedValue(runResult({ executed: volumeExecuted }))
+
+      const result = await runtime.runDsl('tv.volume = 90')
+
+      expect(takeAdjustments).toHaveBeenCalledWith('prog_1')
+      expect(result).toMatchObject({
+        status: 'completed',
+        adjustments: [clamp],
+      })
+    })
+
+    it('drops adjustments whose value was not written', async () => {
+      const { client, runDsl } = fakeClient(null)
+      const takeAdjustments = vi
+        .fn<(programId: string) => Adjustment[]>()
+        .mockReturnValue([
+          clamp,
+          { ...clamp, applied: 55 },
+          { ...clamp, property: 'brightness' },
+        ])
+      const runtime = createGuardedRuntime(client, { takeAdjustments })
+      runDsl.mockResolvedValue(runResult({ executed: volumeExecuted }))
+
+      const result = await runtime.runDsl('tv.volume = 90')
+
+      expect(result).toMatchObject({ adjustments: [clamp] })
+
+      takeAdjustments.mockReturnValue([{ ...clamp, applied: 55 }])
+      const none = await runtime.runDsl('tv.volume = 90')
+      expect(none.status).toBe('completed')
+      expect(none).not.toHaveProperty('adjustments')
+    })
+
+    it('drains adjustments on a waiting_for_user result without attaching them', async () => {
+      const { client, runDsl, resumePending, setPending } = fakeClient(null)
+      const takeAdjustments = vi
+        .fn<(programId: string) => Adjustment[]>()
+        .mockReturnValueOnce([clamp])
+        .mockReturnValueOnce([])
+      const runtime = createGuardedRuntime(client, { takeAdjustments })
+      runDsl.mockResolvedValue(
+        runResult({
+          status: 'awaiting_interaction',
+          interaction: deviceSelection,
+        }),
+      )
+
+      const waiting = await runtime.runDsl('tv.volume = 90')
+      expect(waiting.status).toBe('waiting_for_user')
+      expect(waiting).not.toHaveProperty('adjustments')
+      expect(takeAdjustments).toHaveBeenCalledTimes(1)
+
+      setPending(deviceSelection)
+      resumePending.mockResolvedValue(runResult({ executed: volumeExecuted }))
+      const done = await runtime.respond({
+        type: 'device_selection',
+        deviceId: 'tv_living_room',
+      })
+      expect(takeAdjustments).toHaveBeenCalledTimes(2)
+      expect(done.status).toBe('completed')
+      expect(done).not.toHaveProperty('adjustments')
+    })
+  })
+
   describe('answerSuggestion budget', () => {
     const suggestionAnswer: SuggestionResponse = {
       type: 'number_input',

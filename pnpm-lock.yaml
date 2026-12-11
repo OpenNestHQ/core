@@ -188,6 +188,9 @@ importers:
       '@opennest/devices':
         specifier: workspace:^
         version: link:../devices
+      '@opennest/rules':
+        specifier: workspace:^
+        version: link:../rules
       '@opennest/sdk':
         specifier: workspace:^
         version: link:../sdk

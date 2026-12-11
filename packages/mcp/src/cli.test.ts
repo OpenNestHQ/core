@@ -139,6 +139,78 @@ export default {
   })
 })
 
+describe('runCli middlewares', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function inventoryWith(middlewares: string): string {
+    return `drivers: {mock: {}}
+rooms: [living_room]
+devices:
+  - id: camera_1
+    type: camera
+    room: living_room
+    name: Camera
+    driver: mock
+    properties:
+      power: {type: boolean}
+    actions: []
+${middlewares}`
+  }
+
+  function writeInventory(middlewares: string): string {
+    const dir = mkdtempSync(join(tmpdir(), 'opennest-mcp-'))
+    const path = join(dir, 'inventory.yaml')
+    writeFileSync(path, inventoryWith(middlewares))
+    return path
+  }
+
+  it('blocks with a YAML rule and prints the rules on stderr', async () => {
+    const path = writeInventory(`middlewares:
+  - id: camera-guard
+    use: block
+    when: device.type == camera
+    config: { reason: no cameras }
+`)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const shutdown = await runCli({ OPENNEST_YAML: path })
+    await shutdown()
+    const lines = spy.mock.calls.map(([line]) => line)
+    expect(lines).toContain(
+      'OpenNest rule rule:camera-guard (block) when device.type == camera',
+    )
+  })
+
+  it('fails to start on an invalid rule with its path', async () => {
+    const path = writeInventory(`middlewares:
+  - use: block
+    when: device.typ == camera
+    config: { reason: x }
+`)
+    const error = await runCli({ OPENNEST_YAML: path }).catch(e => e)
+    expect(error).toBeInstanceOf(CliConfigError)
+    expect((error as Error).message).toContain('middlewares[0].when')
+    expect((error as Error).message).toContain(`Invalid middlewares in ${path}`)
+  })
+
+  it('does not print secrets in the rule lines', async () => {
+    const path = writeInventory(`middlewares:
+  - id: door-pin
+    use: ask
+    when: device.type == camera
+    question: { type: text_input, message: PIN? }
+    expect: { equals: { env: DOOR_PIN } }
+`)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const shutdown = await runCli({ OPENNEST_YAML: path, DOOR_PIN: '4321' })
+    await shutdown()
+    const lines = spy.mock.calls.map(([line]) => String(line))
+    expect(lines.some(line => line.includes('rule:door-pin'))).toBe(true)
+    expect(lines.some(line => line.includes('4321'))).toBe(false)
+  })
+})
+
 describe('toDeviceEntries', () => {
   it('extracts capabilities from driverConfig (record and list forms)', () => {
     const entries = toDeviceEntries([
