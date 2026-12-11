@@ -166,7 +166,7 @@ ${middlewares}`
     return path
   }
 
-  it('blocks with a YAML rule and prints the rules on stderr', async () => {
+  it('prints one stderr line per YAML rule with its name, kind and condition', async () => {
     const path = writeInventory(`middlewares:
   - id: camera-guard
     use: block

@@ -256,12 +256,11 @@ describe('createGuardedRuntime', () => {
       expect(none).not.toHaveProperty('adjustments')
     })
 
-    it('drains adjustments on a waiting_for_user result without attaching them', async () => {
+    it('keeps adjustments logged before a pause for the completed result', async () => {
       const { client, runDsl, resumePending, setPending } = fakeClient(null)
       const takeAdjustments = vi
         .fn<(programId: string) => Adjustment[]>()
-        .mockReturnValueOnce([clamp])
-        .mockReturnValueOnce([])
+        .mockReturnValue([clamp])
       const runtime = createGuardedRuntime(client, { takeAdjustments })
       runDsl.mockResolvedValue(
         runResult({
@@ -273,7 +272,7 @@ describe('createGuardedRuntime', () => {
       const waiting = await runtime.runDsl('tv.volume = 90')
       expect(waiting.status).toBe('waiting_for_user')
       expect(waiting).not.toHaveProperty('adjustments')
-      expect(takeAdjustments).toHaveBeenCalledTimes(1)
+      expect(takeAdjustments).not.toHaveBeenCalled()
 
       setPending(deviceSelection)
       resumePending.mockResolvedValue(runResult({ executed: volumeExecuted }))
@@ -281,9 +280,26 @@ describe('createGuardedRuntime', () => {
         type: 'device_selection',
         deviceId: 'tv_living_room',
       })
-      expect(takeAdjustments).toHaveBeenCalledTimes(2)
-      expect(done.status).toBe('completed')
-      expect(done).not.toHaveProperty('adjustments')
+      expect(takeAdjustments).toHaveBeenCalledTimes(1)
+      expect(done).toMatchObject({ status: 'completed', adjustments: [clamp] })
+    })
+
+    it('does not take adjustments while a retryable answer error keeps the program waiting', async () => {
+      const { client, resumePending, setPending } = fakeClient(null)
+      const takeAdjustments = vi
+        .fn<(programId: string) => Adjustment[]>()
+        .mockReturnValue([clamp])
+      const runtime = createGuardedRuntime(client, { takeAdjustments })
+      setPending(deviceSelection)
+      resumePending.mockResolvedValue(errorResult('invalid_response', 'bad'))
+
+      const result = await runtime.respond({
+        type: 'device_selection',
+        deviceId: 'nope',
+      })
+
+      expect(result.status).toBe('failed')
+      expect(takeAdjustments).not.toHaveBeenCalled()
     })
   })
 

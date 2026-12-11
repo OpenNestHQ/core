@@ -130,21 +130,27 @@ export function createGuardedRuntime(
     options?.maxFailedResumes ?? DEFAULT_MAX_FAILED_RESUMES
   const takeAdjustments = options?.takeAdjustments
 
-  // Always drain the log after a core call, so a later result never reports
-  // the rewrites of a program that is already over.
-  const drainAdjustments = (): Adjustment[] => {
-    if (takeAdjustments === undefined) return []
-    try {
-      return takeAdjustments(client.getSession().programId)
-    } catch {
-      return []
-    }
-  }
+  // Take the rewrites once the program is over (completed or in error), so a
+  // later result never reports a finished program's. While it waits for the
+  // user they stay in the log: the completed result after `respond` reports
+  // them, so no rewrite is silent.
   const projectResult = (
     result: RunResult,
     executedFrom: number,
   ): ToolResult => {
-    const adjustments = drainAdjustments()
+    if (
+      result.status === 'awaiting_interaction' ||
+      takeAdjustments === undefined
+    ) {
+      return toToolResult(result, { executedFrom })
+    }
+    let adjustments: Adjustment[] = []
+    try {
+      adjustments = takeAdjustments(client.getSession().programId)
+    } catch {
+      // Adjustments are informational: a failure here must not turn an
+      // executed program into an error result.
+    }
     return toToolResult(result, { executedFrom, adjustments })
   }
   let failedResumes = 0
@@ -241,7 +247,6 @@ export function createGuardedRuntime(
       code !== undefined &&
       RETRYABLE_CODES.includes(code)
     ) {
-      drainAdjustments()
       failedResumes += 1
       if (failedResumes > maxFailedResumes) {
         try {
@@ -293,7 +298,6 @@ export function createGuardedRuntime(
       code !== undefined &&
       SUGGESTION_ERROR_CODES.includes(code)
     ) {
-      drainAdjustments()
       const message = result.errors.map(error => error.message).join('; ')
       if (code !== 'invalid_response') {
         // A wrong answer type spends no budget and leaves the counter as is.
