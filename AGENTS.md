@@ -298,7 +298,7 @@ Return-based alternatives to throwing (`packages/vm/src/middleware/outcomes.ts`)
 
 ### Operator rules
 
-`@opennest/rules` turns the inventory's `middlewares:` section into a standard `Middleware[]` (`parseRules(section, { timezone, now, env })` → `Rules { middleware, summaries, takeAdjustments(programId) }`). The application ships the code (fixed catalog: `block`, `clamp`, `set`, `confirm`, `ask`); the YAML only chooses and configures it, so no third-party code is loaded. `when:` conditions use a small rule language (`condition/`: lexer, parser, static check, evaluator) that never evaluates code and builds no regular expression from YAML. Everything is validated at startup (`RulesConfigError` with a path such as `middlewares[2].config.max`, and the column for expressions). Rules run in YAML order, before any middleware the application adds itself. A rule is named `rule:<id>` or `rule:<index>:<use>`. `{ env: NAME }` secrets are read at startup (missing or empty = startup error) and never logged. Rewrites are recorded in an `AdjustmentLog` keyed by `programId`; the MCP runtime reports them as `adjustments` on completed results, only for values actually written. The package writes nothing to stdout/stderr (the MCP CLI prints one stderr line per rule). `DeviceRegistry#getInventory()` gives applications their own YAML sections. Details: [`packages/rules/README.md`](packages/rules/README.md).
+`@opennest/rules` turns the inventory's `middlewares:` section into a standard `Middleware[]` (`parseRules(section, { timezone, now, env })` → `Rules { middleware, summaries, takeAdjustments(programId) }`). The application ships the code (fixed catalog: `block`, `clamp`, `set`, `confirm`, `ask`); the YAML only chooses and configures it, so no third-party code is loaded. `when:` conditions use a small rule language (`condition/`: lexer, parser, static check, evaluator) that never evaluates code and builds no regular expression from YAML. Everything is validated at startup (`RulesConfigError` with a path such as `middlewares[2].config.max`, and the column for expressions). Rules run in YAML order, before any middleware the application adds itself. A rule is named `rule:<id>` or `rule:<index>:<use>`. `{ env: NAME }` secrets are read at startup (missing or empty = startup error) and never logged. Rewrites are recorded in an `AdjustmentLog` keyed by `programId`; the MCP runtime reports them as `adjustments` on completed and failed results, only for values actually written. The package writes nothing to stdout/stderr (the MCP CLI prints one stderr line per rule). `DeviceRegistry#getInventory()` gives applications their own YAML sections. Details: [`packages/rules/README.md`](packages/rules/README.md).
 
 ### Pre-execution validation
 
@@ -369,7 +369,7 @@ Defined in `packages/lang-core/src/prompt/defaults.ts`:
 vitest.coverage.config.ts  # Root vitest config used by `pnpm run test:coverage` (and CI)
 .changeset/              # Changesets config + pending changesets
 scripts/                 # Release checks (see "Release")
-  check-manifests.mjs    # Are the 7 package.json files publishable?
+  check-manifests.mjs    # Are the 8 package.json files publishable?
   check-tarballs.mjs     # Packs, inspects, installs and uses the tarballs
   lib/
     manifest-rules.mjs   # PUBLISHED_PACKAGES + manifest rules (+ manifest-rules.test.mjs)

@@ -170,9 +170,9 @@ middlewares:
 ```
 
 - Rules are checked at startup. A mistake (syntax, unknown key, missing secret) stops the server with a message on stderr naming the path, for example `middlewares[0].when`.
-- At startup, one stderr line per rule: `OpenNest rule rule:night-heating-cap (clamp) when device.type == thermostat and ...`. Rules without an `id` are named `rule:<index>:<use>`.
+- At startup, one stderr line per rule: `OpenNest rule rule:night-heating-cap (clamp) when device.type == thermostat and property == temperature and time between 22:00 and 07:00` (a multi-line condition is printed on one line). Rules without an `id` are named `rule:<index>:<use>`.
 - A blocked action fails with the rule's name and reason; an `ask` or `confirm` rule is a normal `waiting_for_user` answered through `respond`.
-- When a rule changes a value that is then written, the `completed` result carries `adjustments: [{ deviceId, property, requested, applied, rule }]`, and the handshake instructions tell the agent to report the applied value to the user. A rewrite made before a pause is reported when the program completes.
+- When a rule changes a value that is then written, the `completed` result carries `adjustments: [{ deviceId, property, requested, applied, rule }]`, and the handshake instructions tell the agent to report the applied value to the user. A `failed` result carries them too, for the values written before the failing statement. A rewrite made before a pause is reported when the program completes. Rewrites of a program abandoned with `cancel` are not reported (the session is reset).
 - Rules run before any other middleware. Changing rules means restarting the server.
 - An `ask` PIN is typed to the agent, which forwards it: use it for convenience, not for real secrets. For those, use a human approval channel.
 

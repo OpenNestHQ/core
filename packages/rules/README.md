@@ -80,7 +80,7 @@ Operators, from lowest to highest precedence: `or`, `and`, `not`, comparisons (`
 - `==` / `!=` compare values of the same type; different types are not equal. `<` `>` `<=` `>=` and `between` only work on numbers, times and dates, otherwise they are false.
 - `between` is inclusive on numbers and dates. On times the start is inclusive, the end exclusive, and it wraps past midnight (`22:00 and 07:00`).
 - A variable with no value for the action (`property` on an invoke, `value` on a read) makes every comparison using it false, including `!=`.
-- Checked at startup: syntax, impossible comparisons (`time > 5`), malformed times and dates. Errors give the path and the column.
+- Checked at startup: syntax, impossible comparisons (`time > 5`), comparisons with no variable on either side (`proprety == temperature`, usually a misspelled variable), malformed times and dates. Errors give the path and the column.
 
 ## Catalog
 
@@ -90,8 +90,8 @@ Every rule evaluates `when` first; if false it passes the action on unchanged.
 | --------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `block`   | `reason` (required)                                    | blocks the action with the reason                                                                                                                                                                                    |
 | `clamp`   | `min`, `max` (at least one)                            | caps a numeric `set`. A matching `increment` is blocked with the hint `use an absolute value, e.g. <property> = <max or min>` (no device read, so `+=` cannot bypass the cap). A non-number value is left unchanged. |
-| `set`     | `value` (number or string)                             | rewrites the value of a `set` or `increment` (an increment becomes a set)                                                                                                                                            |
-| `confirm` | `message` (template, optional)                         | asks the user to confirm; no = blocked. The answer lasts for the current program run only.                                                                                                                           |
+| `set`     | `value` (number or string)                             | rewrites the value of a `set` or `increment` (an increment becomes a set). Set a boolean with `on` / `off`, not `"true"`.                                                                                            |
+| `confirm` | `message` (template, optional)                         | asks the user to confirm; no = blocked. The answer covers this statement, device and action within the current program run.                                                                                          |
 | `ask`     | `question`, then `then` / per-option `then` / `expect` | asks a question and applies the outcome of the answer                                                                                                                                                                |
 
 Rewritten values still go through the VM's typed-write checks (`type`, `range`, `values`), which run after middleware.
@@ -110,7 +110,7 @@ Rewritten values still go through the VM's typed-write checks (`type`, `range`, 
 
 ## Templates
 
-`message` and `label` accept `{device}` (name), `{room}`, `{type}`, `{property}`, `{method}` and `{value}`. An unknown placeholder is a startup error.
+`message` and `label` accept `{device}` (name), `{room}`, `{type}`, `{property}`, `{method}` and `{value}`. An unknown placeholder is a startup error. There is no escape for literal braces: `{` and `}` always delimit a placeholder.
 
 ## Secrets
 
@@ -124,4 +124,4 @@ Rules run in YAML order, as one block that the application places before any mid
 
 ## Adjustments
 
-Each rewrite made by `clamp` or `set` is recorded, keyed by `programId`: `{ deviceId, property, requested, applied, rule }`. `requested` is the original value; for an increment turned into a set it is the signed delta (`"+5"`, `"-2"`). A rewrite is recorded only if the pipeline goes on to execute it (a later rule that blocks or skips cancels it), once per program run, statement, device and rule. `rules.takeAdjustments(programId)` returns and clears them. The MCP server adds them to completed results as `adjustments`, only for values actually written, and a rewrite made before a pause is reported when the program completes.
+Each rewrite made by `clamp`, `set` or an `ask` outcome `{ set }` is recorded, keyed by `programId`: `{ deviceId, property, requested, applied, rule }`. `requested` is the original value; for an increment turned into a set it is the signed delta (`"+5"`, `"-2"`). A rewrite is recorded only if the pipeline goes on to execute it (a later rule that blocks or skips cancels it), once per program run, statement, device, property and rule. `rules.takeAdjustments(programId)` returns and clears them. The MCP server adds them to completed and failed results as `adjustments`, only for values actually written, and a rewrite made before a pause is reported when the program completes. Rewrites of a program abandoned with `cancel` are not reported: the session is reset, so there is nothing to check them against.
