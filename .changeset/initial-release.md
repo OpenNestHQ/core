@@ -6,6 +6,7 @@
 '@opennest/sdk': minor
 '@opennest/mcp': minor
 '@opennest/plugin-homeassistant': minor
+'@opennest/rules': minor
 ---
 
 First public release of the @opennest packages.

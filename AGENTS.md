@@ -17,7 +17,8 @@ No root `src/` — all code lives in `packages/`. Monorepo managed with **pnpm w
 | `packages/vm` | `@opennest/vm` | interpreter: `executeCommand()`, resolution, middleware, interactions, validation, tracing, verification; also `@opennest/vm/effect` | `lang-core`, `devices` (+ `effect`) |
 | `packages/vm-opentelemetry` | `@opennest/vm-opentelemetry` | OpenTelemetry trace sink for the VM `ExecutionTrace` | `@opentelemetry/api` (peer: `vm`, types only) |
 | `packages/sdk` | `@opennest/sdk` | Deterministic execution facade (`OpenNestClient`) over parser + devices + VM | `lang-core`, `devices`, `vm` |
-| `packages/mcp` | `@opennest/mcp` | Stdio MCP server exposing the runtime (HomeDSL execution, interactions, suggestions, session) to AI agents | `sdk`, `vm`, `devices` |
+| `packages/rules` | `@opennest/rules` | Operator rules: the `middlewares:` section of the inventory, the rule language of its `when:` conditions, the catalog (`block`, `clamp`, `set`, `confirm`, `ask`), producing a standard `Middleware[]` | `vm`, `lang-core` |
+| `packages/mcp` | `@opennest/mcp` | Stdio MCP server exposing the runtime (HomeDSL execution, interactions, suggestions, session) to AI agents | `sdk`, `vm`, `devices`, `rules` |
 | `packages/plugin-homeassistant` | `@opennest/plugin-homeassistant` | Home Assistant driver (REST + websocket), shipped as a plugin | peer: `devices`, `lang-core` (types only) (+ `effect`) |
 | `examples/playground` | `@opennest/playground` | Interactive TUI/REPL demo with 14 mock devices | `sdk` |
 
@@ -81,10 +82,11 @@ pnpm handles topological ordering automatically. The dependency graph is:
 2. `devices` — depends on `lang-core` (types only).
 3. `vm` — depends on both `devices` + `lang-core`.
 4. `sdk` — depends on `lang-core` + `devices` + `vm`.
-5. `mcp` — depends on `sdk` + `vm` + `devices`; nothing depends on it.
-6. `plugin-homeassistant` — peer-depends on `devices` + `lang-core`; nothing depends on it.
-7. `examples/playground` (TUI) and `examples/web-playground` — depend on `sdk`.
-8. `lang-core`'s `build:prompt` requires `dist/` to exist, so `build` must run first.
+5. `rules` — depends on `vm` + `lang-core`.
+6. `mcp` — depends on `sdk` + `vm` + `devices` + `rules`; nothing depends on it.
+7. `plugin-homeassistant` — peer-depends on `devices` + `lang-core`; nothing depends on it.
+8. `examples/playground` (TUI) and `examples/web-playground` — depend on `sdk`.
+9. `lang-core`'s `build:prompt` requires `dist/` to exist, so `build` must run first.
 
 ## Module system
 
@@ -96,7 +98,7 @@ Use `import type { ... }` for type-only imports — required by `verbatimModuleS
 
 Every published package declares `exports` in its package.json, which blocks deep `dist/` imports: only the listed entry points can be imported. Most packages only expose their root. `@opennest/vm` has two entry points: `@opennest/vm` (Promise API) and `@opennest/vm/effect` (Effect API, see "Effect core"). `@opennest/devices` has two as well: `@opennest/devices` and `@opennest/devices/drivers/mock` (`MockDriver` alone, without Node built-ins or `semver`, used by the web playground).
 
-The `effect` dependency (pinned `~4.1.5`, because the HA client's sync-send invariant relies on 4.1.5 internals) exists in `packages/vm` and `packages/plugin-homeassistant` **only** — `lang-core`, `devices`, `sdk`, `mcp` and `examples/*` must not depend on it.
+The `effect` dependency (pinned `~4.1.5`, because the HA client's sync-send invariant relies on 4.1.5 internals) exists in `packages/vm` and `packages/plugin-homeassistant` **only** — `lang-core`, `devices`, `sdk`, `rules`, `mcp` and `examples/*` must not depend on it.
 
 ## TypeScript config
 
@@ -294,6 +296,10 @@ Return-based alternatives to throwing (`packages/vm/src/middleware/outcomes.ts`)
 
 `VMContext.middleware?: Middleware[]` wires middleware into execution.
 
+### Operator rules
+
+`@opennest/rules` turns the inventory's `middlewares:` section into a standard `Middleware[]` (`parseRules(section, { timezone, now, env })` → `Rules { middleware, summaries, takeAdjustments(programId) }`). The application ships the code (fixed catalog: `block`, `clamp`, `set`, `confirm`, `ask`); the YAML only chooses and configures it, so no third-party code is loaded. `when:` conditions use a small rule language (`condition/`: lexer, parser, static check, evaluator) that never evaluates code and builds no regular expression from YAML. Everything is validated at startup (`RulesConfigError` with a path such as `middlewares[2].config.max`, and the column for expressions). Rules run in YAML order, before any middleware the application adds itself. A rule is named `rule:<id>` or `rule:<index>:<use>`. `{ env: NAME }` secrets are read at startup (missing or empty = startup error) and never logged. Rewrites are recorded in an `AdjustmentLog` keyed by `programId`; the MCP runtime reports them as `adjustments` on completed results, only for values actually written. The package writes nothing to stdout/stderr (the MCP CLI prints one stderr line per rule). `DeviceRegistry#getInventory()` gives applications their own YAML sections. Details: [`packages/rules/README.md`](packages/rules/README.md).
+
 ### Pre-execution validation
 
 `validateProgram(program: Program, devices: Device[], existingSession?: Session): VMError[]` in `packages/vm/src/validate.ts`.
@@ -372,7 +378,7 @@ packages/
     src/
       index.ts           # Re-exports everything
       types.ts           # Device, DeviceEntry, InventoryYaml types
-      registry.ts        # DeviceRegistry class (load, getDevices, getDriverSchemas, etc.)
+      registry.ts        # DeviceRegistry class (load, getDevices, getInventory, getDriverSchemas, etc.)
       prompt.ts          # extractPromptDefinitions() — prompt definitions from an inventory
       drivers/
         interface.ts     # DeviceDriver interface, DriverRuntimeContext ({ programId, signal? })
@@ -465,6 +471,17 @@ packages/
       index.ts           # Re-exports (OpenNestClient + types)
       client.ts          # OpenNestClient facade (parse/execute/runDsl/resume/cancel/getSession)
       client.test.ts     # vitest tests (e2e via MockDriver)
+  rules/
+    src/
+      index.ts           # Public API — parseRules, parseCondition, RulesConfigError, catalog factories
+      section.ts         # parseRules() — validates the `middlewares:` section, builds the Middleware[]
+      errors.ts          # RulesConfigError (path + column)
+      clock.ts           # createClock() — time / weekday / date in a timezone, injectable now
+      template.ts        # {device} / {room} / ... message templates
+      adjustments.ts     # AdjustmentLog — rewrites by programId, bounded
+      values.ts          # Literal conversions, signed deltas
+      condition/         # lexer, parser, check (static types), evaluate, facts
+      catalog/           # block, clamp, set, confirm, ask (+ outcome.ts shared helpers)
   mcp/
     src/
       index.ts           # Public API — createOpenNestServer, createGuardedRuntime, types

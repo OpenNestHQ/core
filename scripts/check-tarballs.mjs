@@ -32,10 +32,12 @@ import { MockDriver } from '@opennest/devices'
 import type { DeviceDriver } from '@opennest/devices'
 import { OpenNestClient } from '@opennest/sdk'
 import { OpenTelemetryTraceSink } from '@opennest/vm-opentelemetry'
+import { parseRules } from '@opennest/rules'
 
 export const driver: DeviceDriver = new MockDriver()
 export const client: typeof OpenNestClient = OpenNestClient
 export const sink: typeof OpenTelemetryTraceSink = OpenTelemetryTraceSink
+export const rules: typeof parseRules = parseRules
 `
 /**
  * An inventory naming a plugin by package name and exact version; the URL is

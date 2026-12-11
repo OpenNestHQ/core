@@ -7,7 +7,7 @@ managed with [Changesets](https://changesets.dev); publishing is done by
 
 Published: `@opennest/lang-core`, `@opennest/devices`, `@opennest/vm`,
 `@opennest/vm-opentelemetry`, `@opennest/sdk`, `@opennest/mcp`,
-`@opennest/plugin-homeassistant`. The `examples/*` packages are never
+`@opennest/plugin-homeassistant`, `@opennest/rules`. The `examples/*` packages are never
 published.
 
 ## Branch flow
@@ -68,8 +68,9 @@ the version that provides it.
 
 So a `patch` must never break the API: users of the dependents get it without a
 new release of those dependents. Dependencies run `lang-core` → `devices` →
-`vm` → `sdk` → `mcp`, plus the peer dependencies `vm` → `vm-opentelemetry`, and
-`devices` and `lang-core` → `plugin-homeassistant`.
+`vm` → `sdk` → `mcp`, plus `vm` and `lang-core` → `rules` → `mcp`, the peer
+dependencies `vm` → `vm-opentelemetry`, and `devices` and `lang-core` →
+`plugin-homeassistant`.
 
 `pnpm run version-packages` is normally run by CI only. Running it locally
 requires a `GITHUB_TOKEN` (`read:user` and `repo:status`), used by
@@ -92,7 +93,7 @@ squash, so that both branches keep a shared history.
 ### Check what was published
 
 ```bash
-for p in lang-core devices vm vm-opentelemetry sdk mcp plugin-homeassistant; do
+for p in lang-core devices vm vm-opentelemetry sdk mcp plugin-homeassistant rules; do
   echo "$p $(npm view "@opennest/$p" version)"
 done
 ```
@@ -160,15 +161,15 @@ the npmjs.com form is expected to require the same (verify on npmjs.com).
 - [ ] A granular npm access token, stored as the `NPM_TOKEN` Actions secret:
       packages and scopes limited to `@opennest`, **Read and write (publish and
       stage)**, not "stage only", **Bypass 2FA** enabled, short expiry.
-- [ ] `.changeset/initial-release.md` is still pending and the seven versions
+- [ ] `.changeset/initial-release.md` is still pending and the eight versions
       are `0.0.0`.
 
 ### Publish
 
 1. [ ] Follow the [release procedure](#release-procedure). At step 3, the
-       seven packages must be at `0.1.0` and CI must run on the version pull
+       eight packages must be at `0.1.0` and CI must run on the version pull
        request (this shows the App token works).
-2. [ ] After publication, [check](#check-what-was-published) that the seven
+2. [ ] After publication, [check](#check-what-was-published) that the eight
        packages exist on npm.
 3. [ ] [Switch to Trusted Publishing](#switch-to-trusted-publishing).
 4. [ ] [Protect `main`](#protecting-main).
@@ -189,7 +190,7 @@ repository.
 
 1. [ ] In a pull request to `develop`, edit the `release` job of
        [`release.yml`](../.github/workflows/release.yml), add one `patch`
-       changeset listing **all seven** packages (so every publisher gets
+       changeset listing **all eight** packages (so every publisher gets
        exercised), and merge it:
    - remove `registry-url` and its comment from the "Set up Node.js" step;
    - remove `NODE_AUTH_TOKEN` and its comment from the "Version pull request or
@@ -203,7 +204,7 @@ repository.
    exports a placeholder `NODE_AUTH_TOKEN`, which pnpm uses only if OIDC fails:
    the registry error is then misleading.
 
-2. [ ] On npmjs.com, for **each of the seven packages**, open Settings → Trusted
+2. [ ] On npmjs.com, for **each of the eight packages**, open Settings → Trusted
        publishing and add a GitHub Actions publisher:
 
    | Field                | Value                                        |
@@ -218,9 +219,9 @@ repository.
    edited: delete it and create it again.
 
 3. [ ] Right away, follow the [release procedure](#release-procedure). The
-       `patch` changeset releases all seven, so every publisher gets exercised.
+       `patch` changeset releases all eight, so every publisher gets exercised.
        A package left out would keep a publisher that expires unused.
-4. [ ] Check that all seven were published, with provenance.
+4. [ ] Check that all eight were published, with provenance.
 5. [ ] Delete the `NPM_TOKEN` secret and revoke the token on npm.
 6. [ ] Recommended, per package: Settings → Publishing access → "Require
        two-factor authentication and disallow tokens".
@@ -249,7 +250,7 @@ Rulesets, create a branch ruleset targeting `main`:
 
 The `release` job runs dependency code while `id-token: write` is available:
 dependency install scripts (those allowed in
-[`pnpm-workspace.yaml`](../pnpm-workspace.yaml)), the build of the seven
+[`pnpm-workspace.yaml`](../pnpm-workspace.yaml)), the build of the eight
 published packages (`examples/*` are not built there) and Changesets itself.
 Until the switch to Trusted Publishing, that build and Changesets also run in the
 step that holds `NODE_AUTH_TOKEN`. The checks run in the `verify` job, which has
