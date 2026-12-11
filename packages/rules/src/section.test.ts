@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { parseHomeDSL } from '@opennest/lang-core'
 import { MockDriver } from '@opennest/devices'
 import { executeCommand, createSession } from '@opennest/vm'
-import type { Device, Middleware } from '@opennest/vm'
+import type { Device, Middleware, UserResponse } from '@opennest/vm'
 import { parseRules, RulesConfigError } from './index.js'
 import type { RulesOptions } from './index.js'
 
@@ -159,7 +159,7 @@ describe('parseRules', () => {
       'middlewares[0].config.value',
     ],
     [
-      '$answer in a block outcome of a choice',
+      '$answer in a set outcome of a choice option',
       [
         {
           use: 'ask',
@@ -193,6 +193,16 @@ describe('parseRules', () => {
         },
       ],
       'middlewares[0].expect.equals',
+    ],
+    [
+      'a number question with min > max',
+      [
+        {
+          use: 'ask',
+          question: { type: 'number_input', message: 'N?', min: 5, max: 1 },
+        },
+      ],
+      'middlewares[0].question',
     ],
     [
       'expect on a number question',
@@ -303,33 +313,149 @@ describe('parseRules', () => {
     expect(allowed.status).toBe('success')
   })
 
-  it('defaults a missing block reason outcome and onMismatch', async () => {
-    const rules = parseRules(
-      [
+  describe('behaviour of defaults and secrets', () => {
+    function conversation(middleware: Middleware[]) {
+      const driver = new MockDriver()
+      driver.seed('camera_entrance', { power: true })
+      const devices: Device[] = [
         {
-          id: 'pin',
+          id: 'camera_entrance',
+          type: 'camera',
+          room: 'entrance',
+          name: 'Entrance Camera',
+          driver,
+          driverConfig: { properties: { power: { type: 'boolean' } } },
+        },
+      ]
+      let session = createSession()
+      const track = async (promise: ReturnType<typeof executeCommand>) => {
+        const result = await promise
+        session = result.session
+        return result
+      }
+      return {
+        run: (code: string) =>
+          track(
+            executeCommand(
+              { kind: 'run_program', program: parseHomeDSL(code).program },
+              { devices, session, middleware },
+            ),
+          ),
+        resume: (response: UserResponse) =>
+          track(
+            executeCommand(
+              { kind: 'resume_interaction', response },
+              { devices, session, middleware },
+            ),
+          ),
+      }
+    }
+
+    it('blocks with the rule name for a bare block outcome', async () => {
+      const rules = parseRules([
+        {
+          id: 'pick',
+          use: 'ask',
+          question: {
+            type: 'choice',
+            message: 'Switch off?',
+            options: { no: { label: 'No', then: 'block' } },
+          },
+        },
+      ])
+      const c = conversation(rules.middleware)
+      const asked = await c.run('camera[entrance].power = off')
+      const done = await c.resume({
+        interactionId: asked.interaction!.id,
+        type: 'choice',
+        value: 'no',
+      })
+      expect(done.status).toBe('error')
+      expect(done.errors[0]?.message).toContain('Blocked by rule "rule:pick"')
+    })
+
+    it('blocks a wrong answer with "wrong answer" when onMismatch is absent', async () => {
+      const rules = parseRules([
+        {
           use: 'ask',
           question: { type: 'text_input', message: 'PIN?' },
           expect: { equals: '1234' },
         },
-      ],
-      {},
-    )
-    expect(rules.middleware).toHaveLength(1)
-    const plain = parseRules([
-      {
-        use: 'ask',
-        question: { type: 'number_input', message: 'N?', min: 1, max: 5 },
-        then: { block: 'no' },
-      },
-      {
-        use: 'ask',
-        question: choice,
-      },
-      { use: 'confirm' },
-      { use: 'set', config: { value: 'on' } },
-    ])
-    expect(plain.middleware).toHaveLength(4)
+      ])
+      const c = conversation(rules.middleware)
+      const asked = await c.run('camera[entrance].power = off')
+      const done = await c.resume({
+        interactionId: asked.interaction!.id,
+        type: 'text_input',
+        text: '0000',
+      })
+      expect(done.status).toBe('error')
+      expect(done.errors[0]?.message).toContain('wrong answer')
+    })
+
+    it('compares the answer with the env secret', async () => {
+      const section = [
+        {
+          use: 'ask',
+          question: { type: 'text_input', message: 'PIN?' },
+          expect: { equals: { env: 'NAME' } },
+        },
+      ]
+      const rules = parseRules(section, { env: { NAME: '2468' } })
+      const ok = conversation(rules.middleware)
+      const asked = await ok.run('camera[entrance].power = off')
+      const passed = await ok.resume({
+        interactionId: asked.interaction!.id,
+        type: 'text_input',
+        text: '2468',
+      })
+      expect(passed.status).toBe('success')
+
+      const bad = conversation(rules.middleware)
+      const again = await bad.run('camera[entrance].power = off')
+      const refused = await bad.resume({
+        interactionId: again.interaction!.id,
+        type: 'text_input',
+        text: '1111',
+      })
+      expect(refused.status).toBe('error')
+      expect(refused.errors[0]?.message).not.toContain('2468')
+    })
+
+    it.each([
+      ['an empty value', { NAME: '' }, 'NAME'],
+      ['an inherited property', {}, 'toString'],
+      ['__proto__', {}, '__proto__'],
+    ])('treats %s as a missing variable', (_label, env, name) => {
+      const error = failure(
+        [
+          {
+            use: 'ask',
+            question: { type: 'text_input', message: 'PIN?' },
+            expect: { equals: { env: name } },
+          },
+        ],
+        { env },
+      )
+      expect(error.path).toBe('middlewares[0].expect.equals')
+      expect(error.message).toContain(name)
+      expect(error.message).toContain('not set')
+    })
+
+    it('rejects a non-string env value', () => {
+      const error = failure(
+        [
+          {
+            use: 'ask',
+            question: { type: 'text_input', message: 'PIN?' },
+            expect: { equals: { env: 'NAME' } },
+          },
+        ],
+        { env: { NAME: 42 as unknown as string } },
+      )
+      expect(error.message).toContain('NAME')
+      expect(error.message).not.toContain('42')
+    })
   })
 
   it('summarizes each rule with its name, use and condition text', () => {

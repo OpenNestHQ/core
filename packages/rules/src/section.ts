@@ -425,6 +425,12 @@ function readAsk(
       q['max'] === undefined
         ? undefined
         : requireNumber(q['max'], `${qPath}.max`)
+    if (min !== undefined && max !== undefined && min > max) {
+      throw new RulesConfigError(
+        qPath,
+        `"min" (${min}) must not be greater than "max" (${max})`,
+      )
+    }
     return {
       question: {
         type: 'number_input',
@@ -531,8 +537,8 @@ function readEquals(
     if (typeof name !== 'string' || name === '') {
       throw new RulesConfigError(`${path}.env`, 'must be a variable name')
     }
-    const secret = env[name]
-    if (secret === undefined || secret === '') {
+    const secret = Object.hasOwn(env, name) ? env[name] : undefined
+    if (typeof secret !== 'string' || secret === '') {
       throw new RulesConfigError(
         path,
         `environment variable ${name} is not set`,
