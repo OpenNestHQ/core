@@ -236,6 +236,28 @@ importers:
         specifier: ^4.1.10
         version: 4.1.10(@opentelemetry/api@1.9.0)(@types/node@26.6.6)(@vitest/coverage-v8@4.1.10)(vite@8.1.4(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.1))
 
+  packages/rules:
+    dependencies:
+      '@opennest/lang-core':
+        specifier: workspace:^
+        version: link:../lang-core
+      '@opennest/vm':
+        specifier: workspace:^
+        version: link:../vm
+    devDependencies:
+      '@opennest/devices':
+        specifier: workspace:*
+        version: link:../devices
+      '@types/node':
+        specifier: ^26.1.0
+        version: 26.6.6
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.10(@opentelemetry/api@1.9.0)(@types/node@26.6.6)(@vitest/coverage-v8@4.1.10)(vite@8.1.4(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.1))
+
   packages/sdk:
     dependencies:
       '@opennest/devices':

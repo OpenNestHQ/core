@@ -1,0 +1,150 @@
+import { RuleSyntaxError } from './ast.js'
+import type { Condition, Literal, Operand, VariableName } from './ast.js'
+
+type StaticType = 'number' | 'string' | 'time' | 'date' | 'list'
+
+const VARIABLE_TYPES: Record<VariableName, readonly StaticType[]> = {
+  'device.id': ['string'],
+  'device.type': ['string'],
+  'device.room': ['string'],
+  'device.name': ['string'],
+  'device.tags': ['list'],
+  'device.owners': ['list'],
+  action: ['string'],
+  property: ['string'],
+  method: ['string'],
+  value: ['number', 'string'],
+  time: ['time'],
+  weekday: ['string'],
+  date: ['date'],
+}
+
+const ORDERED: readonly StaticType[] = ['number', 'time', 'date']
+
+/**
+ * Static checks: rejects comparisons that can never be true because of the
+ * static types of their operands (e.g. `time > 5`, `device.type < 3`,
+ * `time == 5`, `device.tags == vip`). The error column is the left operand's.
+ */
+export function checkCondition(condition: Condition): void {
+  switch (condition.kind) {
+    case 'or':
+    case 'and':
+      checkCondition(condition.left)
+      checkCondition(condition.right)
+      return
+    case 'not':
+      checkCondition(condition.operand)
+      return
+    case 'compare': {
+      const { left, right, op } = condition
+      rejectList(left)
+      rejectList(right)
+      const common = intersect(typesOf(left), typesOf(right))
+      if (op === '==' && common.length === 0) {
+        throw impossible(
+          left,
+          `${describe(left)} can never equal ${describe(right)}`,
+        )
+      }
+      if (
+        op !== '==' &&
+        op !== '!=' &&
+        intersect(common, ORDERED).length === 0
+      ) {
+        throw impossible(
+          left,
+          `"${op}" needs two numbers, times or dates; got ${describe(left)} and ${describe(right)}`,
+        )
+      }
+      return
+    }
+    case 'between': {
+      const { subject, low, high } = condition
+      for (const operand of [subject, low, high]) rejectList(operand)
+      const common = intersect(
+        intersect(typesOf(subject), typesOf(low)),
+        typesOf(high),
+      )
+      if (intersect(common, ORDERED).length === 0) {
+        throw impossible(
+          subject,
+          `"between" needs numbers, times or dates of one type; got ${describe(subject)}, ${describe(low)} and ${describe(high)}`,
+        )
+      }
+      return
+    }
+    case 'in': {
+      const { left, right, negated } = condition
+      rejectList(left)
+      const itemTypes: StaticType[] =
+        right.kind === 'var' ? ['string'] : right.items.map(item => item.type)
+      if (
+        !negated &&
+        (right.kind === 'var' || right.items.length > 0) &&
+        intersect(typesOf(left), itemTypes).length === 0
+      ) {
+        throw impossible(left, `${describe(left)} can never be in this list`)
+      }
+      return
+    }
+  }
+}
+
+function typesOf(operand: Operand): readonly StaticType[] {
+  switch (operand.kind) {
+    case 'var':
+      return VARIABLE_TYPES[operand.name]
+    case 'arg':
+      return ['number', 'string']
+    case 'literal':
+      return [operand.value.type]
+  }
+}
+
+function rejectList(operand: Operand): void {
+  if (typesOf(operand).includes('list')) {
+    throw new RuleSyntaxError(
+      `${describe(operand)} is a list: use "x in ${describe(operand)}"`,
+      operand.column,
+    )
+  }
+}
+
+function intersect(
+  a: readonly StaticType[],
+  b: readonly StaticType[],
+): StaticType[] {
+  return a.filter(type => b.includes(type))
+}
+
+function describe(operand: Operand): string {
+  switch (operand.kind) {
+    case 'var':
+      return operand.name
+    case 'arg':
+      return `args.${operand.name}`
+    case 'literal':
+      return describeLiteral(operand.value)
+  }
+}
+
+function describeLiteral(literal: Literal): string {
+  switch (literal.type) {
+    case 'number':
+      return `the number ${literal.value}`
+    case 'string':
+      return `the string "${literal.value}"`
+    case 'time': {
+      const hh = String(Math.floor(literal.value / 60)).padStart(2, '0')
+      const mm = String(literal.value % 60).padStart(2, '0')
+      return `the time ${hh}:${mm}`
+    }
+    case 'date':
+      return `the date ${literal.value}`
+  }
+}
+
+function impossible(left: Operand, message: string): RuleSyntaxError {
+  return new RuleSyntaxError(`Impossible comparison: ${message}`, left.column)
+}
