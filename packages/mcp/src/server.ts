@@ -1,4 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/server'
+import type { Adjustment } from '@opennest/rules'
 import type { Session } from '@opennest/sdk'
 import { buildInstructions } from './instructions.js'
 import type { ToolResult } from './result.js'
@@ -32,6 +33,8 @@ export interface OpenNestServerOptions {
   client: InteractionClient & { getSession(): Session; buildPrompt(): string }
   devices: DeviceResourceEntry[]
   maxFailedResumes?: number
+  /** Drains the rewrites made by operator rules during a program run. */
+  takeAdjustments?: (programId: string) => Adjustment[]
 }
 
 // Single-flight queue: OpenNestClient is non-reentrant. A rejected handler
@@ -55,12 +58,13 @@ function toMcpResult(result: ToolResult) {
 export function createOpenNestServer(
   options: OpenNestServerOptions,
 ): McpServer {
-  const { client, devices, maxFailedResumes } = options
+  const { client, devices, maxFailedResumes, takeAdjustments } = options
   const reference = client.buildPrompt()
   const deps = {
     client,
     runtime: createGuardedRuntime(client, {
       ...(maxFailedResumes !== undefined ? { maxFailedResumes } : {}),
+      ...(takeAdjustments !== undefined ? { takeAdjustments } : {}),
     }),
   }
   const enqueue = createQueue()

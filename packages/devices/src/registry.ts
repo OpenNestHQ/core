@@ -151,6 +151,11 @@ export class DeviceRegistry {
     }))
   }
 
+  // The parsed inventory, unknown sections (e.g. `middlewares`) included.
+  getInventory(): Readonly<InventoryYaml> {
+    return this.inventory
+  }
+
   getPromptDefinitions(): PromptDefinitions {
     return extractPromptDefinitions(this.inventory)
   }

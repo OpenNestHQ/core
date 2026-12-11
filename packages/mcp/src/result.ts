@@ -3,6 +3,7 @@ import type {
   SuggestionSummary,
   UserInteraction,
 } from '@opennest/sdk'
+import type { Adjustment } from '@opennest/rules'
 import type { MissingParameter } from '@opennest/vm'
 import type { SessionSummary } from './session.js'
 
@@ -84,6 +85,7 @@ export type ToolResult =
       result?: RunResultSummary
       session?: SessionSummary
       deviceFailures?: DeviceFailure[]
+      adjustments?: Adjustment[]
       suggestions?: SuggestionPrompt[]
     }
   | { status: 'waiting_for_user'; interaction: InteractionPrompt }
@@ -91,7 +93,7 @@ export type ToolResult =
       status: 'blocked'
       error: { code: BlockedCode; message: string; interactionType?: string }
     }
-  | { status: 'failed'; error: ToolError }
+  | { status: 'failed'; error: ToolError; adjustments?: Adjustment[] }
 
 export function toMissingParameterSummary(
   param: MissingParameter,
@@ -209,7 +211,7 @@ function failed(code: string, message: string): ToolResult {
  */
 export function toToolResult(
   result: RunResult,
-  options?: { executedFrom?: number },
+  options?: { executedFrom?: number; adjustments?: Adjustment[] },
 ): ToolResult {
   if (result.interaction !== null) {
     const prompt = toInteractionPrompt(result.interaction)
@@ -222,25 +224,59 @@ export function toToolResult(
     return { status: 'waiting_for_user', interaction: prompt }
   }
 
-  if (result.status === 'error' || result.errors.length > 0) {
-    const message = result.errors.map(error => error.message).join('; ')
-    return failed(
-      'execution_failed',
-      message === '' ? 'Execution failed' : message,
-    )
-  }
-
   // `executed` is the whole session history; keep only this program's tail.
   const executed = result.executed.slice(options?.executedFrom ?? 0)
+  const adjustments = (options?.adjustments ?? []).filter(adjustment =>
+    wasWritten(executed, adjustment),
+  )
+
+  if (result.status === 'error' || result.errors.length > 0) {
+    const message = result.errors.map(error => error.message).join('; ')
+    // Rewrites written before the failing statement are still reported.
+    return {
+      status: 'failed',
+      error: {
+        code: 'execution_failed',
+        message: message === '' ? 'Execution failed' : message,
+      },
+      ...(adjustments.length > 0 ? { adjustments } : {}),
+    }
+  }
+
   const deviceFailures = collectDeviceFailures(executed)
   return {
     status: 'completed',
     result: { status: result.status, executed, errors: result.errors },
     ...(deviceFailures.length > 0 ? { deviceFailures } : {}),
+    ...(adjustments.length > 0 ? { adjustments } : {}),
     ...(result.suggestions !== undefined && result.suggestions.length > 0
       ? { suggestions: result.suggestions.map(toSuggestionPrompt) }
       : {}),
   }
+}
+
+// A rewrite is reported only when the value it produced was really written
+// (the same device, property and value appear among the executed changes).
+function wasWritten(
+  executed: RunResult['executed'],
+  adjustment: Adjustment,
+): boolean {
+  return executed.some(entry =>
+    (entry.changes ?? []).some(
+      change =>
+        change.deviceId === adjustment.deviceId &&
+        change.property === adjustment.property &&
+        sameWrittenValue(adjustment.applied, change.newValue),
+    ),
+  )
+}
+
+// `applied` keeps the rule's literal (`'off'`), but the VM writes `on`/`off`
+// to boolean (or untyped) properties as `true`/`false`.
+function sameWrittenValue(applied: number | string, written: unknown): boolean {
+  if (applied === 'on' && written === true) return true
+  if (applied === 'off' && written === false) return true
+  return applied === written
 }
 
 function collectDeviceFailures(

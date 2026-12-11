@@ -78,6 +78,10 @@ export interface InventoryYaml {
   rooms: string[]
   devices: DeviceEntry[]
   definitions?: InventoryDefinitions
+  // IANA time zone for the time-based `middlewares` conditions.
+  timezone?: string
+  // Raw `middlewares:` section; read and checked by `@opennest/rules`.
+  middlewares?: unknown
 }
 
 export interface Device {

@@ -41,9 +41,9 @@ Typical MCP client entry:
 
 ### Environment variables
 
-| Variable                      | Default         | Description                                                                                    |
-| ----------------------------- | --------------- | ---------------------------------------------------------------------------------------------- |
-| `OPENNEST_YAML`               | `opennest.yaml` | Path to the device inventory (relative to the working directory).                              |
+| Variable                      | Default         | Description                                                                                                                                                                                           |
+| ----------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENNEST_YAML`               | `opennest.yaml` | Path to the device inventory (relative to the working directory).                                                                                                                                     |
 | `OPENNEST_MAX_FAILED_RESUMES` | `2`             | Invalid answers tolerated before giving up: per pending interaction (`respond`, then it is cancelled) and per suggestion (`answer_suggestion`, then only that suggestion is dismissed). Integer >= 1. |
 
 The inventory is loaded once at startup. If it is missing, unreadable or invalid, or if one of its plugins cannot be loaded, the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr.
@@ -73,7 +73,14 @@ Have `npx` fetch the plugin together with the server. Pin both versions in host 
   "mcpServers": {
     "opennest": {
       "command": "npx",
-      "args": ["-y", "-p", "@opennest/mcp@x.y.z", "-p", "@opennest/plugin-homeassistant@x.y.z", "opennest-mcp"],
+      "args": [
+        "-y",
+        "-p",
+        "@opennest/mcp@x.y.z",
+        "-p",
+        "@opennest/plugin-homeassistant@x.y.z",
+        "opennest-mcp"
+      ],
       "env": { "OPENNEST_YAML": "/absolute/path/to/opennest.yaml" }
     }
   }
@@ -145,6 +152,32 @@ A `completed` result may carry `suggestions: SuggestionPrompt[]`, optional follo
 | `opennest://dsl-reference` | `text/markdown`    | The HomeDSL reference for this inventory.                                                                                                    |
 | `opennest://devices`       | `application/json` | Snapshot of the inventory: `id`, `type`, `room`, `name`, and when available `owners`, `tags` and `capabilities` (`{ properties, actions }`). |
 
+## Operator rules (middlewares)
+
+The inventory may declare rules that shape what the agent's programs can do: refuse an action, cap a value, ask the user something first. The server only runs a fixed catalog (`block`, `clamp`, `set`, `confirm`, `ask`); the YAML chooses and configures it and never runs code.
+
+```yaml
+timezone: Europe/Paris
+
+middlewares:
+  - id: night-heating-cap
+    use: clamp
+    when: device.type == thermostat and property == temperature and time between 22:00 and 07:00
+    config: { max: 19 }
+  - use: block
+    when: device.type == camera and property == power and value == off
+    config: { reason: Cameras stay on }
+```
+
+- Rules are checked at startup. A mistake (syntax, unknown key, missing secret) stops the server with a message on stderr naming the path, for example `middlewares[0].when`.
+- At startup, one stderr line per rule: `OpenNest rule rule:night-heating-cap (clamp) when device.type == thermostat and property == temperature and time between 22:00 and 07:00` (a multi-line condition is printed on one line). Rules without an `id` are named `rule:<index>:<use>`.
+- A blocked action fails with the rule's name and reason; an `ask` or `confirm` rule is a normal `waiting_for_user` answered through `respond`.
+- When a rule changes a value that is then written, the `completed` result carries `adjustments: [{ deviceId, property, requested, applied, rule }]`, and the handshake instructions tell the agent to report the applied value to the user. A `failed` result carries them too, for the values written before the failing statement. A rewrite made before a pause is reported when the program completes. Rewrites of a program abandoned with `cancel` are not reported (the session is reset).
+- Rules run before any other middleware. Changing rules means restarting the server.
+- An `ask` PIN is typed to the agent, which forwards it: use it for convenience, not for real secrets. For those, use a human approval channel.
+
+Full reference (rule language, catalog, templates, secrets): [`@opennest/rules`](../rules/README.md).
+
 ## Results
 
 Every tool returns a `ToolResult` envelope, both as JSON text content and as `structuredContent`.
@@ -212,25 +245,25 @@ type InteractionPrompt =
 
 ### Error codes
 
-| Code                           | Status    | Meaning                                                                                                   |
-| ------------------------------ | --------- | --------------------------------------------------------------------------------------------------------- |
-| `parse_error`                  | `failed`  | The HomeDSL program has a syntax error.                                                                   |
-| `validation_error`             | `failed`  | The program parsed but failed static validation (unknown device, unsupported property, ...).              |
-| `execution_failed`             | `failed`  | The program was valid but the VM/runtime reported errors (device driver failures are `deviceFailures`).   |
-| `interaction_pending`          | `blocked` | `run_dsl` or `answer_suggestion` was called while an interaction is pending. `respond` or `cancel` first. |
-| `no_pending_interaction`       | `blocked` | `respond` was called with nothing pending. (Also a retryable `failed` code, see below.)                   |
-| `interaction_id_mismatch`      | `failed`  | The answer targeted a stale interaction. Retryable.                                                       |
+| Code                           | Status    | Meaning                                                                                                                  |
+| ------------------------------ | --------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `parse_error`                  | `failed`  | The HomeDSL program has a syntax error.                                                                                  |
+| `validation_error`             | `failed`  | The program parsed but failed static validation (unknown device, unsupported property, ...).                             |
+| `execution_failed`             | `failed`  | The program was valid but the VM/runtime reported errors (device driver failures are `deviceFailures`).                  |
+| `interaction_pending`          | `blocked` | `run_dsl` or `answer_suggestion` was called while an interaction is pending. `respond` or `cancel` first.                |
+| `no_pending_interaction`       | `blocked` | `respond` was called with nothing pending. (Also a retryable `failed` code, see below.)                                  |
+| `interaction_id_mismatch`      | `failed`  | The answer targeted a stale interaction. Retryable.                                                                      |
 | `interaction_type_mismatch`    | `failed`  | The answer `type` does not match the pending interaction or suggestion. Retryable; for a suggestion it spends no budget. |
-| `unknown_device_id`            | `failed`  | A `device_selection` answer named a device that is not among the choices. Retryable.                      |
-| `no_pending_program`           | `failed`  | The session lost its suspended program. Retryable.                                                        |
-| `no_session`                   | `failed`  | The core could not resume because there is no active session.                                             |
-| `invalid_response`             | `failed`  | An answer to a text/number/choice question was rejected (empty, out of range, unknown option). Retryable. |
-| `suggestion_not_found`         | `failed`  | `answer_suggestion` named a suggestion that was answered or dropped by a newer command. Not retryable.    |
-| `suggestion_unavailable`       | `failed`  | The suggestion's name is not registered in this runtime (e.g. after a restart). Not retryable.            |
-| `suggestion_aborted`           | `failed`  | Too many invalid answers to one suggestion; only it was dismissed (session and siblings kept).            |
-| `interaction_aborted`          | `failed`  | Too many invalid answers (`OPENNEST_MAX_FAILED_RESUMES`); the interaction was cancelled. Start over.      |
-| `unsupported_interaction_type` | `failed`  | The runtime suspended on an interaction type this server cannot present.                                  |
-| `core_error`                   | `failed`  | Unexpected error from the OpenNest core.                                                                  |
+| `unknown_device_id`            | `failed`  | A `device_selection` answer named a device that is not among the choices. Retryable.                                     |
+| `no_pending_program`           | `failed`  | The session lost its suspended program. Retryable.                                                                       |
+| `no_session`                   | `failed`  | The core could not resume because there is no active session.                                                            |
+| `invalid_response`             | `failed`  | An answer to a text/number/choice question was rejected (empty, out of range, unknown option). Retryable.                |
+| `suggestion_not_found`         | `failed`  | `answer_suggestion` named a suggestion that was answered or dropped by a newer command. Not retryable.                   |
+| `suggestion_unavailable`       | `failed`  | The suggestion's name is not registered in this runtime (e.g. after a restart). Not retryable.                           |
+| `suggestion_aborted`           | `failed`  | Too many invalid answers to one suggestion; only it was dismissed (session and siblings kept).                           |
+| `interaction_aborted`          | `failed`  | Too many invalid answers (`OPENNEST_MAX_FAILED_RESUMES`); the interaction was cancelled. Start over.                     |
+| `unsupported_interaction_type` | `failed`  | The runtime suspended on an interaction type this server cannot present.                                                 |
+| `core_error`                   | `failed`  | Unexpected error from the OpenNest core.                                                                                 |
 
 Malformed tool input (schema violations, e.g. `respond` without `deviceId`) is rejected by the MCP layer as an `isError` transport error with plain text; it is not a `ToolResult` and does not consume the retry budget.
 

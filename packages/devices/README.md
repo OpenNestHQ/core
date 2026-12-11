@@ -30,7 +30,9 @@ await registry.whenReady() // drivers connected / authenticated
 await registry.close() // release driver resources
 ```
 
-Other methods: `getDevice(id)`, `getDriver(name)`, `getDriverSchemas()`,
+Other methods: `getInventory()` (the parsed inventory, read-only, so an
+application can read its own sections such as `middlewares:` and `timezone:`
+without parsing the YAML twice), `getDevice(id)`, `getDriver(name)`, `getDriverSchemas()`,
 `getPluginProvenance()` (see [Provenance](#provenance)),
 `getPromptDefinitions()`.
 
