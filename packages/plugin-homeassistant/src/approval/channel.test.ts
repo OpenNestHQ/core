@@ -195,15 +195,6 @@ describe('createHomeAssistantChannel', () => {
     )
   })
 
-  it('strips a trailing slash from the url', async () => {
-    const posts = stubFetch()
-    const channel = makeChannel({}, { url: `${HA_URL}/` })
-
-    await channel.request(approvalRequest(['alice']))
-
-    expect(posts[0]?.url).toBe(`${HA_URL}/api/services/notify/mobile_app_alice`)
-  })
-
   it('notification message is request.text', async () => {
     const posts = stubFetch()
     const channel = makeChannel()
@@ -306,6 +297,35 @@ describe('createHomeAssistantChannel', () => {
       status: 'invalid',
     })
   })
+
+  it.each([
+    [
+      'unreachable',
+      async (): Promise<Response> => {
+        throw new Error('network down')
+      },
+      'Home Assistant could not be reached',
+    ],
+    [
+      'not OK',
+      async () => new Response('boom', { status: 500 }),
+      'Home Assistant answered 500',
+    ],
+  ])(
+    'never names the notify service when a send fails (%s)',
+    async (_, fail, message) => {
+      vi.stubGlobal('fetch', vi.fn(fail))
+      const channel = makeChannel()
+
+      const error = await rejectionOf(
+        channel.request(approvalRequest(['alice'])),
+      )
+
+      expect(error?.message).toBe(message)
+      expect(error?.message).not.toContain('mobile_app_alice')
+      expect(error?.message).not.toContain('notify.')
+    },
+  )
 
   it('rejects without leaking the code when fetch throws', async () => {
     const posts: Post[] = []

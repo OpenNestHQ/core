@@ -125,7 +125,10 @@ export function createHomeAssistantChannel(options: {
     options.actions.onAction(action => pushes.tap(action))
   }
 
-  /** Rejects with an error that carries neither the content nor the token. */
+  /**
+   * Rejects with an error that carries neither the content, the token nor the
+   * service.
+   */
   const notify = async (
     service: string,
     content: Notification,
@@ -144,15 +147,14 @@ export function createHomeAssistantChannel(options: {
         signal: AbortSignal.timeout(sendTimeoutMs),
       })
     } catch {
-      // The cause is dropped: it could quote the request, and so the code.
-      throw new Error(`Home Assistant could not be reached for ${service}`)
+      // The cause is dropped: it could quote the request, and so the code. The
+      // service is not named either.
+      throw new Error('Home Assistant could not be reached')
     }
     // The body is never read; failing to discard it changes nothing.
     await response.body?.cancel().catch(() => {})
     if (!response.ok) {
-      throw new Error(
-        `Home Assistant answered ${response.status} for ${service}`,
-      )
+      throw new Error(`Home Assistant answered ${response.status}`)
     }
   }
 
