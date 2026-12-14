@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { HAWebSocketClient } from '@opennest/devices'
-import type { HAIncomingMessage } from '@opennest/devices'
+import { HAWebSocketClient } from '@opennest/plugin-homeassistant'
+import type { HAIncomingMessage } from '@opennest/plugin-homeassistant'
 import type { ApprovalSubjectAction } from '@opennest/vm'
 import {
   createHAActionSource,

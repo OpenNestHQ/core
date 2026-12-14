@@ -1,13 +1,15 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
-import { DeviceRegistry, HAWebSocketClient, toHaWsUrl } from '@opennest/devices'
+import { DeviceRegistry } from '@opennest/devices'
 import type { Device, InventoryYaml } from '@opennest/devices'
+import { HAWebSocketClient, toHaWsUrl } from '@opennest/plugin-homeassistant'
+import { parseRules } from '@opennest/rules'
+import type { Rules } from '@opennest/rules'
 import { createApprovalMiddleware, OpenNestClient } from '@opennest/sdk'
 import { compareAssurance, strongestLevel } from '@opennest/vm'
 import type { AssuranceLevel, PlannedAction } from '@opennest/vm'
-import yaml from 'js-yaml'
 import type { HumanApprovalChannel } from './approval/channel.js'
 import {
   createHAActionSource,
@@ -79,31 +81,56 @@ export function toDeviceEntries(devices: Device[]): DeviceResourceEntry[] {
   })
 }
 
+// stdout is reserved for the MCP protocol: this goes to stderr.
+function printProvenance(registry: DeviceRegistry): void {
+  for (const plugin of registry.getPluginProvenance()) {
+    if (plugin.source !== 'inventory') continue
+    const { name, version, file, skipped } = plugin
+    console.error(
+      `OpenNest plugin ${name}${version ? ` ${version}` : ''} loaded from ${file}`,
+    )
+    for (const { dir, reason } of skipped) {
+      console.error(`  skipped ${dir}: ${reason}`)
+    }
+  }
+}
+
+// Names, kinds and conditions only: the rule config (secrets) is never printed.
+function printRules(rules: Rules): void {
+  for (const { name, use, when } of rules.summaries) {
+    // A multi-line YAML condition stays on one stderr line.
+    const condition = when?.trim().split(/\s+/).join(' ')
+    console.error(
+      `OpenNest rule ${name} (${use})${condition ? ` when ${condition}` : ''}`,
+    )
+  }
+}
+
 export interface CliOptions {
   /** Called once the transport closed and the client was released. */
   onClosed?: () => void
 }
 
-type Inventory = InventoryYaml & { approval?: unknown }
-
-function loadFailure(yamlPath: string, error: unknown): CliConfigError {
-  return new CliConfigError(
-    `Failed to load inventory ${yamlPath}: ${(error as Error).message}`,
-  )
+interface YamlSyntaxError extends Error {
+  reason?: unknown
+  mark?: { line?: number; column?: number }
 }
 
 /**
- * A YAML syntax error, reported by reason and position only: the message of
- * js-yaml quotes the source around the error, which may hold a token.
+ * A YAML syntax error is reported by reason and position only: the message
+ * of js-yaml quotes the source around the error, which may hold a token.
  */
-function syntaxFailure(yamlPath: string, error: unknown): CliConfigError {
-  if (!(error instanceof yaml.YAMLException)) {
+function loadFailure(yamlPath: string, error: unknown): CliConfigError {
+  if (!(error instanceof Error) || error.name !== 'YAMLException') {
+    return new CliConfigError(
+      `Failed to load inventory ${yamlPath}: ${(error as Error).message}`,
+    )
+  }
+  const { reason, mark } = error as YamlSyntaxError
+  if (typeof reason !== 'string') {
     return new CliConfigError(
       `Failed to load inventory ${yamlPath}: the file could not be parsed`,
     )
-  }
-  const { reason, mark } = error as yaml.YAMLException & {
-    mark?: { line?: number; column?: number }
   }
   const position =
     typeof mark?.line === 'number' && typeof mark.column === 'number'
@@ -223,10 +250,10 @@ interface HomeAssistantSettings {
  */
 function homeAssistantSettings(
   { homeassistant }: ApprovalConfig,
-  inventory: Inventory | undefined,
+  inventory: Readonly<InventoryYaml>,
 ): HomeAssistantSettings | undefined {
   if (homeassistant === undefined) return undefined
-  const { url, token } = inventory?.drivers?.homeassistant ?? {}
+  const { url, token } = inventory.drivers?.homeassistant ?? {}
   if (typeof url !== 'string' || !url || typeof token !== 'string' || !token) {
     throw new CliConfigError(
       'approval.homeassistant needs the homeassistant driver (url and token) in drivers',
@@ -270,24 +297,41 @@ export async function runCli(
     )
   }
 
-  let inventory: Inventory | undefined
-  try {
-    inventory = yaml.load(readFileSync(yamlPath, 'utf-8')) as
-      Inventory | undefined
-  } catch (error) {
-    throw syntaxFailure(yamlPath, error)
-  }
-
-  // Checked before the registry: a rejected configuration opens no connection.
-  const config = readApprovalConfig(inventory?.approval, yamlPath)
-  const homeAssistant = homeAssistantSettings(config, inventory)
-
   let registry: DeviceRegistry
   try {
-    // An empty file is rejected by the registry itself.
-    registry = new DeviceRegistry(inventory!)
+    registry = await DeviceRegistry.load(yamlPath)
   } catch (error) {
     throw loadFailure(yamlPath, error)
+  }
+
+  printProvenance(registry)
+
+  const inventory = registry.getInventory()
+  let rules: Rules
+  try {
+    rules = parseRules(inventory.middlewares, {
+      timezone: inventory.timezone,
+      env,
+    })
+  } catch (error) {
+    await registry.close().catch(() => {})
+    throw new CliConfigError(
+      `Invalid middlewares in ${yamlPath}: ${(error as Error).message}`,
+    )
+  }
+  printRules(rules)
+
+  let config: ApprovalConfig
+  let homeAssistant: HomeAssistantSettings | undefined
+  try {
+    const { approval } = inventory as Readonly<
+      InventoryYaml & { approval?: unknown }
+    >
+    config = readApprovalConfig(approval, yamlPath)
+    homeAssistant = homeAssistantSettings(config, inventory)
+  } catch (error) {
+    await registry.close().catch(() => {})
+    throw error
   }
 
   const devices = toDeviceEntries(registry.getDevices())
@@ -298,6 +342,7 @@ export async function runCli(
   const client = new OpenNestClient({
     devices: registry,
     middleware: [
+      ...rules.middleware,
       createApprovalMiddleware({
         requireApproval: action => levelFor(config, action),
       }),
@@ -333,6 +378,7 @@ export async function runCli(
     client,
     devices,
     maxFailedResumes,
+    takeAdjustments: rules.takeAdjustments,
     approval: {
       channels: approval.channels,
       inlineWaitMs: config.inlineWaitSeconds * 1000,

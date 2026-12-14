@@ -1,0 +1,56 @@
+{
+  "name": "@opennest/rules",
+  "version": "0.0.0",
+  "description": "OpenNest rules — operator-configured middlewares and their rule language, declared in the YAML inventory",
+  "keywords": [
+    "opennest",
+    "homedsl",
+    "smart-home",
+    "middleware",
+    "rules"
+  ],
+  "homepage": "https://github.com/OpenNestHQ/core/tree/main/packages/rules#readme",
+  "bugs": {
+    "url": "https://github.com/OpenNestHQ/core/issues"
+  },
+  "license": "ISC",
+  "author": "Zepoze",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OpenNestHQ/core.git",
+    "directory": "packages/rules"
+  },
+  "type": "module",
+  "main": "dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "test": "vitest run",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "@opennest/lang-core": "workspace:^",
+    "@opennest/vm": "workspace:^"
+  },
+  "devDependencies": {
+    "@opennest/devices": "workspace:*",
+    "@types/node": "^26.1.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.10"
+  }
+}

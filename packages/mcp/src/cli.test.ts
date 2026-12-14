@@ -1,7 +1,8 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createHAActionSource,
   createHomeAssistantChannel,
@@ -13,7 +14,7 @@ import {
   runCli,
 } from './cli.js'
 import { createOpenNestServer } from './server.js'
-import { HAWebSocketClient } from '@opennest/devices'
+import { HAWebSocketClient } from '@opennest/plugin-homeassistant'
 import type { OpenNestClient } from '@opennest/sdk'
 
 const { ACTION_SOURCE, registryFailure } = vi.hoisted(() => ({
@@ -37,10 +38,21 @@ vi.mock('./approval/homeassistant.js', () => ({
 vi.mock('@opennest/devices', async importOriginal => {
   const actual = await importOriginal<typeof import('@opennest/devices')>()
   class OfflineRegistry extends actual.DeviceRegistry {
+    static override async load(
+      ...args: Parameters<typeof actual.DeviceRegistry.load>
+    ): Promise<InstanceType<typeof actual.DeviceRegistry>> {
+      const registry = await actual.DeviceRegistry.load(...args)
+      return Object.setPrototypeOf(registry, OfflineRegistry.prototype)
+    }
     override async whenReady(): Promise<void> {
       if (registryFailure.error) throw registryFailure.error
     }
   }
+  return { ...actual, DeviceRegistry: OfflineRegistry }
+})
+vi.mock('@opennest/plugin-homeassistant', async importOriginal => {
+  const actual =
+    await importOriginal<typeof import('@opennest/plugin-homeassistant')>()
   /** The approval websocket; the HA driver keeps the real one. */
   const HAWebSocketClient = vi.fn(
     class {
@@ -48,7 +60,7 @@ vi.mock('@opennest/devices', async importOriginal => {
       close = vi.fn(async () => {})
     },
   )
-  return { ...actual, DeviceRegistry: OfflineRegistry, HAWebSocketClient }
+  return { ...actual, HAWebSocketClient }
 })
 
 /** The approval websocket client the CLI created, if any. */
@@ -69,15 +81,26 @@ devices:
     actions: [unlock, lock]
 `
 
+// The Home Assistant driver comes from the plugin folder of this repository.
+const HA_PLUGIN = fileURLToPath(
+  new URL('../../plugin-homeassistant', import.meta.url),
+)
+
 // Port 9 (discard) refuses connections; the driver is closed after each test.
 const HA_DRIVER = MOCK_DRIVER.replace(
   'drivers:\n',
-  `drivers:
+  `plugins: ['${HA_PLUGIN}']
+drivers:
   homeassistant:
     url: http://127.0.0.1:9
     token: test-token
 `,
 )
+
+/** Stderr calls other than the plugin provenance lines. */
+function withoutProvenance(calls: unknown[][]): unknown[][] {
+  return calls.filter(([line]) => !String(line).startsWith('OpenNest plugin '))
+}
 
 function inventory(content: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'opennest-mcp-'))
@@ -147,6 +170,170 @@ describe('runCli', () => {
     const error = await runCli({ OPENNEST_YAML: path }).catch(e => e)
     expect(error).toBeInstanceOf(CliConfigError)
     expect((error as Error).message).toContain(path)
+  })
+
+  it('reports a missing homeassistant plugin with the install command', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opennest-mcp-'))
+    const path = join(dir, 'inventory.yaml')
+    writeFileSync(
+      path,
+      "drivers: {homeassistant: {url: 'http://127.0.0.1:1', token: t}}\ndevices: []\nrooms: []\n",
+    )
+    const error = await runCli({ OPENNEST_YAML: path }).catch(e => e)
+    expect(error).toBeInstanceOf(CliConfigError)
+    expect((error as Error).message).toContain(
+      'npx -p @opennest/mcp -p @opennest/plugin-homeassistant opennest-mcp',
+    )
+  })
+})
+
+describe('runCli plugin provenance', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const PLUGIN_MODULE = `
+const driver = () => ({
+  name: 'fake',
+  async init() {},
+  async close() {},
+  async getProperty() { return null },
+  async setProperty() {},
+  async executeAction() {},
+})
+export default {
+  apiVersion: 1,
+  name: '@acme/fake',
+  drivers: [{ name: 'fake', create: driver }],
+}
+`
+
+  function inventory(entry: string): string {
+    return `plugins: ['${entry}']\ndrivers: {fake: {}}\ndevices: []\nrooms: []\n`
+  }
+
+  async function stderrOfRun(yamlPath: string): Promise<unknown[]> {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const shutdown = await runCli({ OPENNEST_YAML: yamlPath })
+    await shutdown()
+    return spy.mock.calls.map(([line]) => line)
+  }
+
+  it('prints the provenance of inventory plugins on stderr', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opennest-mcp-'))
+    const file = join(dir, 'plugin.mjs')
+    writeFileSync(file, PLUGIN_MODULE)
+    const path = join(dir, 'inventory.yaml')
+    writeFileSync(path, inventory('./plugin.mjs'))
+
+    await expect(stderrOfRun(path)).resolves.toEqual([
+      `OpenNest plugin @acme/fake loaded from ${file}`,
+    ])
+  })
+
+  it('prints the version and the skipped candidates', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'opennest-mcp-'))
+    const install = (base: string, version: string): string => {
+      const folder = join(dir, base, 'node_modules', 'acme-fake')
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(
+        join(folder, 'package.json'),
+        JSON.stringify({ version, exports: './index.mjs' }),
+      )
+      writeFileSync(join(folder, 'index.mjs'), PLUGIN_MODULE)
+      return folder
+    }
+    const mismatched = install('.opennest/plugins', '1.0.0')
+    const matching = install('.', '2.0.0')
+    const path = join(dir, 'inventory.yaml')
+    writeFileSync(path, inventory('acme-fake@^2.0.0'))
+
+    await expect(stderrOfRun(path)).resolves.toEqual([
+      `OpenNest plugin @acme/fake 2.0.0 loaded from ${join(matching, 'index.mjs')}`,
+      `  skipped ${mismatched}: version 1.0.0 does not satisfy ^2.0.0`,
+    ])
+  })
+})
+
+describe('runCli middlewares', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function inventoryWith(middlewares: string): string {
+    return `drivers: {mock: {}}
+rooms: [living_room]
+devices:
+  - id: camera_1
+    type: camera
+    room: living_room
+    name: Camera
+    driver: mock
+    properties:
+      power: {type: boolean}
+    actions: []
+${middlewares}`
+  }
+
+  function writeInventory(middlewares: string): string {
+    const dir = mkdtempSync(join(tmpdir(), 'opennest-mcp-'))
+    const path = join(dir, 'inventory.yaml')
+    writeFileSync(path, inventoryWith(middlewares))
+    return path
+  }
+
+  it('prints one stderr line per YAML rule with its name, kind and condition', async () => {
+    const path = writeInventory(`middlewares:
+  - id: camera-guard
+    use: block
+    when: device.type == camera
+    config: { reason: no cameras }
+  - id: camera-power
+    use: block
+    when: |
+      device.type == camera
+        and   property == power
+    config: { reason: no power changes }
+`)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const shutdown = await runCli({ OPENNEST_YAML: path })
+    await shutdown()
+    const lines = spy.mock.calls.map(([line]) => line)
+    expect(lines).toContain(
+      'OpenNest rule rule:camera-guard (block) when device.type == camera',
+    )
+    // a multi-line condition stays on one line
+    expect(lines).toContain(
+      'OpenNest rule rule:camera-power (block) when device.type == camera and property == power',
+    )
+  })
+
+  it('fails to start on an invalid rule with its path', async () => {
+    const path = writeInventory(`middlewares:
+  - use: block
+    when: device.typ == camera
+    config: { reason: x }
+`)
+    const error = await runCli({ OPENNEST_YAML: path }).catch(e => e)
+    expect(error).toBeInstanceOf(CliConfigError)
+    expect((error as Error).message).toContain('middlewares[0].when')
+    expect((error as Error).message).toContain(`Invalid middlewares in ${path}`)
+  })
+
+  it('does not print secrets in the rule lines', async () => {
+    const path = writeInventory(`middlewares:
+  - id: door-pin
+    use: ask
+    when: device.type == camera
+    question: { type: text_input, message: PIN? }
+    expect: { equals: { env: DOOR_PIN } }
+`)
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const shutdown = await runCli({ OPENNEST_YAML: path, DOOR_PIN: '4321' })
+    await shutdown()
+    const lines = spy.mock.calls.map(([line]) => String(line))
+    expect(lines.some(line => line.includes('rule:door-pin'))).toBe(true)
+    expect(lines.some(line => line.includes('4321'))).toBe(false)
   })
 })
 
@@ -297,9 +484,9 @@ describe('runCli approval wiring', () => {
     await shutdown()
 
     expect(actionClient().close).toHaveBeenCalledOnce()
-    expect(error).toHaveBeenCalledExactlyOnceWith(
-      'Failed to close devices: stuck',
-    )
+    expect(withoutProvenance(error.mock.calls)).toEqual([
+      ['Failed to close devices: stuck'],
+    ])
     error.mockRestore()
   })
 
@@ -379,13 +566,16 @@ describe('runCli startup diagnostics', () => {
     try {
       const shutdown = await runCli({ OPENNEST_YAML: inventory(content) })
       await shutdown()
-      return error.mock.calls.map(call => call.map(String).join(' '))
+      return withoutProvenance(error.mock.calls).map(call =>
+        call.map(String).join(' '),
+      )
     } finally {
       error.mockRestore()
     }
   }
 
-  const OWNED = `drivers:
+  const OWNED = `plugins: ['${HA_PLUGIN}']
+drivers:
   homeassistant:
     url: http://127.0.0.1:9
     token: secret-token-value

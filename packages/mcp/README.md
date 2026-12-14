@@ -46,9 +46,71 @@ Typical MCP client entry:
 | `OPENNEST_YAML`               | `opennest.yaml` | Path to the device inventory (relative to the working directory).                                                                                                                                                                                |
 | `OPENNEST_MAX_FAILED_RESUMES` | `2`             | Invalid answers tolerated before giving up: per pending interaction (`respond`, then it is cancelled; approval codes have their own fixed limit) and per suggestion (`answer_suggestion`, then only that suggestion is dismissed). Integer >= 1. |
 
-The inventory is loaded once at startup. If it is missing, unreadable or invalid (including its [`approval`](#approval) section), the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr. A YAML syntax error is reported by reason, line and column only, without quoting the file.
+The inventory is loaded once at startup. If it is missing, unreadable or invalid (including its [`approval`](#approval) section), or if one of its plugins cannot be loaded, the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr. A YAML syntax error is reported by reason, line and column only, without quoting the file.
 
 At startup the server also warns on stderr (and still starts) when a sensitive device cannot be approved: once per owner of a sensitive device who has no entry in `approval.homeassistant.notify.owners`, once for sensitive devices without owners when `notify.default` is not set, and once when sensitive devices need more than `client_elicitation` but no approval channel is configured (`N sensitive devices, no approval channel: their writes will be refused`). A device is sensitive when a write to one of its declared actions or properties needs approval under the policy (default sensitive type or a rule). Warnings name owners and device ids, never a token.
+
+## Home Assistant
+
+The server only ships the `mock` driver. The `homeassistant` driver comes from the [`@opennest/plugin-homeassistant`](../plugin-homeassistant/README.md) plugin: list it under `plugins:` in the inventory and configure it under `drivers:`.
+
+```yaml
+plugins:
+  - '@opennest/plugin-homeassistant@^0.1.0'
+
+drivers:
+  homeassistant:
+    url: http://homeassistant.local:8123
+    token: <long-lived access token>
+```
+
+The rest of the inventory (`rooms`, `devices`) and the device bindings are described in the [plugin README](../plugin-homeassistant/README.md#home-assistant-driver).
+
+The inventory loads and runs the plugins it lists, so it is **equivalent to code**: protect it like a script.
+
+Have `npx` fetch the plugin together with the server. Pin both versions in host configurations (replace `x.y.z`), so that a restart does not silently pick up a newer release:
+
+```json
+{
+  "mcpServers": {
+    "opennest": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "-p",
+        "@opennest/mcp@x.y.z",
+        "-p",
+        "@opennest/plugin-homeassistant@x.y.z",
+        "opennest-mcp"
+      ],
+      "env": { "OPENNEST_YAML": "/absolute/path/to/opennest.yaml" }
+    }
+  }
+}
+```
+
+Installing the plugin next to the inventory also works, either into `.opennest/plugins/` next to the YAML file (run the command from the directory containing the YAML file):
+
+```bash
+npm install --prefix .opennest/plugins --ignore-scripts "@opennest/plugin-homeassistant@^0.1.0"
+```
+
+or in the project holding the YAML file (the nearest directory with a `package.json`):
+
+```bash
+npm install "@opennest/plugin-homeassistant@^0.1.0"
+```
+
+Both locations are searched before the copy fetched by `npx`. A copy that does not satisfy the range of the `plugins:` entry is skipped, and so is, on POSIX systems, a copy in a directory writable by others or owned by another user than you or root: see the [search order](../devices/README.md#where-package-names-are-looked-up) and the [trust rule](../devices/README.md#trust).
+
+At startup, the server prints on stderr where each plugin of the inventory was loaded from, followed by the copies it skipped:
+
+```text
+OpenNest plugin <name> <version> loaded from <file>
+  skipped <directory>: <reason>
+```
+
+`<version>` is omitted when the plugin has none (a single local file, for instance).
 
 ## Approval
 
@@ -177,7 +239,7 @@ The `opennest-mcp` command serves the 2025-era protocol (`elicitation/create`): 
 
 ### Known limitations
 
-- The Home Assistant driver (`@opennest/devices`) rejects action arguments named after an HA target key (`entity_id`, `device_id`, `area_id`, `floor_id`, `label_id`) or named `target`, and always applies the configured `target` last, so an argument cannot redirect a service call to another entity. When an action declares `parameters`, undeclared arguments are rejected. An action **without** declared `parameters` still passes its other arguments to the service as data (they can override the configured `data`), so the service itself decides what they do: declare `parameters` on generic service actions, or do not expose services whose data can reach other entities.
+- The Home Assistant driver (`@opennest/plugin-homeassistant`) rejects action arguments named after an HA target key (`entity_id`, `device_id`, `area_id`, `floor_id`, `label_id`) or named `target`, and always applies the configured `target` last, so an argument cannot redirect a service call to another entity. When an action declares `parameters`, undeclared arguments are rejected. An action **without** declared `parameters` still passes its other arguments to the service as data (they can override the configured `data`), so the service itself decides what they do: declare `parameters` on generic service actions, or do not expose services whose data can reach other entities.
 
 ## Tools
 
@@ -223,6 +285,32 @@ A `completed` result may carry `suggestions: SuggestionPrompt[]`, optional follo
 | -------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `opennest://dsl-reference` | `text/markdown`    | The HomeDSL reference for this inventory.                                                                                                    |
 | `opennest://devices`       | `application/json` | Snapshot of the inventory: `id`, `type`, `room`, `name`, and when available `owners`, `tags` and `capabilities` (`{ properties, actions }`). |
+
+## Operator rules (middlewares)
+
+The inventory may declare rules that shape what the agent's programs can do: refuse an action, cap a value, ask the user something first. The server only runs a fixed catalog (`block`, `clamp`, `set`, `confirm`, `ask`); the YAML chooses and configures it and never runs code.
+
+```yaml
+timezone: Europe/Paris
+
+middlewares:
+  - id: night-heating-cap
+    use: clamp
+    when: device.type == thermostat and property == temperature and time between 22:00 and 07:00
+    config: { max: 19 }
+  - use: block
+    when: device.type == camera and property == power and value == off
+    config: { reason: Cameras stay on }
+```
+
+- Rules are checked at startup. A mistake (syntax, unknown key, missing secret) stops the server with a message on stderr naming the path, for example `middlewares[0].when`.
+- At startup, one stderr line per rule: `OpenNest rule rule:night-heating-cap (clamp) when device.type == thermostat and property == temperature and time between 22:00 and 07:00` (a multi-line condition is printed on one line). Rules without an `id` are named `rule:<index>:<use>`.
+- A blocked action fails with the rule's name and reason; an `ask` or `confirm` rule is a normal `waiting_for_user` answered through `respond`.
+- When a rule changes a value that is then written, the `completed` result carries `adjustments: [{ deviceId, property, requested, applied, rule }]`, and the handshake instructions tell the agent to report the applied value to the user. A `failed` result carries them too, for the values written before the failing statement. A rewrite made before a pause is reported when the program completes. Rewrites of a program abandoned with `cancel` are not reported (the session is reset).
+- Rules run before any other middleware. Changing rules means restarting the server.
+- An `ask` PIN is typed to the agent, which forwards it: use it for convenience, not for real secrets. For those, use a human approval channel.
+
+Full reference (rule language, catalog, templates, secrets): [`@opennest/rules`](../rules/README.md).
 
 ## Results
 

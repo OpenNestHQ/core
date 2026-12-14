@@ -12,6 +12,7 @@ OpenNest executes HomeDSL programs against a smart-home runtime. You write HomeD
 
 - \`run_dsl { dsl, dryRun? }\` — parse, validate and execute a program. With \`dryRun: true\` it only checks the program and returns \`{ status: "completed" }\` without touching any device.
 - A \`completed\` result may carry \`deviceFailures: [{ deviceId, message }]\` when a device rejected a command (action or property write). The program ran, so the status stays \`completed\` — always report these failures to the user instead of saying the action succeeded.
+- A \`completed\` or \`failed\` result may carry \`adjustments: [{ deviceId, property, requested, applied, rule }]\` when an operator rule changed a value before it was written (for example a volume cap). Always tell the user the applied value, not the one they asked for. Note that operator rules may also block an action (the error message names the rule) or ask the user a question (a normal \`waiting_for_user\`).
 - Every tool returns an envelope with a \`status\`: \`completed\`, \`waiting_for_user\`, \`waiting_for_approval\`, \`blocked\` or \`failed\`. Execution failures are statuses, not transport errors. Only malformed tool input (schema violations, e.g. \`respond\` without \`deviceId\`) is rejected by the MCP layer as a plain-text \`isError\` transport error; it does not consume the retry budget, so just fix the input and call again.
 - \`waiting_for_user\` carries an \`interaction\` (device choice, confirmation, text, number, choice or action parameters). Ask the user, then call \`respond { response }\` with the matching \`type\`. Send a \`choices[].id\` back as \`deviceId\` for \`device_selection\` and as \`value\` for \`choice\`. You never need an interaction id: \`respond\` targets the single pending interaction.
 - \`waiting_for_approval\` carries an \`approval: { channel, method, prompt, expiresAt }\`: a sensitive action needs the user's own approval. You cannot approve it: never invent or guess a code, and a \`confirmation\` answer is refused. With \`method: "code"\`, ask the user for the 6-digit code they received and relay it with \`respond { response: { type: "approval", code } }\`. With \`method: "push"\`, tell the user to approve on their phone, then call \`respond { response: { type: "approval" } }\` to check (it may wait up to ~20 s). Until then \`run_dsl\` and \`answer_suggestion\` are \`blocked\` (\`interaction_pending\`); \`cancel\` abandons the program. \`get_session\` shows it as \`pendingApproval\`.
@@ -24,7 +25,7 @@ OpenNest executes HomeDSL programs against a smart-home runtime. You write HomeD
 # Error codes
 
 - \`parse_error\`: the program is not valid HomeDSL. Fix the syntax and call \`run_dsl\` again.
-- \`validation_error\`: unknown device, room, property or variable. Fix and retry.
+- \`validation_error\`: unknown device, room, property or variable, or a value that does not match the property type. Fix and retry.
 - \`execution_failed\`: the VM or runtime reported errors while executing. (A device driver rejecting a command is not this: see \`deviceFailures\` above.)
 - \`interaction_pending\`: \`run_dsl\` or \`answer_suggestion\` was called while a question is open. Use \`respond\` or \`cancel\`.
 - \`no_pending_interaction\`: \`respond\` was called with nothing to answer.

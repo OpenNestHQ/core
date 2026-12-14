@@ -18,7 +18,8 @@ Natural Language → HomeAgent (LLM) → HomeDSL → VM (executeCommand) → Dev
 | Package | npm name | Role |
 |---|---|---|
 | [lang-core](./packages/lang-core/README.md) | `@opennest/lang-core` | Parser (HomeDSL → AST), prompt generator, AST types and builders |
-| [devices](./packages/devices/README.md) | `@opennest/devices` | Device registry, `DeviceDriver` interface, mock + Home Assistant drivers |
+| [devices](./packages/devices/README.md) | `@opennest/devices` | Device registry, `DeviceDriver` interface, plugin loading, mock driver |
+| [plugin-homeassistant](./packages/plugin-homeassistant/README.md) | `@opennest/plugin-homeassistant` | Home Assistant driver plugin (REST + websocket bindings) |
 | [vm](./packages/vm/README.md) | `@opennest/vm` | Interpreter: resolution, middleware, interactions, validation, tracing. Also ships the `@opennest/vm/effect` entry point (Effect API, cooperative stop) |
 | [vm-opentelemetry](./packages/vm-opentelemetry/README.md) | `@opennest/vm-opentelemetry` | OpenTelemetry trace sink for the VM `ExecutionTrace` |
 | [sdk](./packages/sdk/README.md) | `@opennest/sdk` | High-level `OpenNestClient` facade over parser + VM + devices |
@@ -84,7 +85,7 @@ Full syntax, collection modifiers and selectors: [HomeDSL reference](./packages/
 - **Effect API & stop** — `runCommand` with cooperative stop: [Effect API](./packages/vm/README.md#effect-api-opennestvmeffect).
 - **SDK facade** — `OpenNestClient` for applications: [sdk](./packages/sdk/README.md#quick-start).
 - **MCP server** — runtime for AI agents over stdio: [mcp](./packages/mcp/README.md).
-- **Home Assistant driver** — REST + websocket bindings: [Home Assistant driver](./packages/devices/README.md#home-assistant-driver).
+- **Home Assistant driver** — REST + websocket bindings, shipped as a plugin: [Home Assistant driver](./packages/plugin-homeassistant/README.md#home-assistant-driver).
 
 ---
 

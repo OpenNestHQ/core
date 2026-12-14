@@ -13,11 +13,13 @@ No root `src/` — all code lives in `packages/`. Monorepo managed with **pnpm w
 | Package | npm name | Role | Depends on |
 |---|---|---|---|
 | `packages/lang-core` | `@opennest/lang-core` | Parser (HomeDSL → AST), prompt generator, AST builders | *none* |
-| `packages/devices` | `@opennest/devices` | Device registry, `DeviceDriver` interface, mock + HA drivers | `lang-core` (types only) (+ `js-yaml`, `effect`) |
+| `packages/devices` | `@opennest/devices` | Device registry, `DeviceDriver` interface, mock driver, plugin contract and loader | `lang-core` (types only) (+ `js-yaml`, `semver`) |
 | `packages/vm` | `@opennest/vm` | interpreter: `executeCommand()`, resolution, middleware, interactions, validation, tracing, verification; also `@opennest/vm/effect` | `lang-core`, `devices` (+ `effect`) |
 | `packages/vm-opentelemetry` | `@opennest/vm-opentelemetry` | OpenTelemetry trace sink for the VM `ExecutionTrace` | `@opentelemetry/api` (peer: `vm`, types only) |
 | `packages/sdk` | `@opennest/sdk` | Deterministic execution facade (`OpenNestClient`) over parser + devices + VM | `lang-core`, `devices`, `vm` |
-| `packages/mcp` | `@opennest/mcp` | Stdio MCP server exposing the runtime (HomeDSL execution, interactions, suggestions, human approval, session) to AI agents | `sdk`, `vm`, `devices` (+ `js-yaml`) |
+| `packages/rules` | `@opennest/rules` | Operator rules: the `middlewares:` section of the inventory, the rule language of its `when:` conditions, the catalog (`block`, `clamp`, `set`, `confirm`, `ask`), producing a standard `Middleware[]` | `vm`, `lang-core` |
+| `packages/mcp` | `@opennest/mcp` | Stdio MCP server exposing the runtime (HomeDSL execution, interactions, suggestions, human approval, session) to AI agents | `sdk`, `vm`, `devices`, `rules`, `plugin-homeassistant` |
+| `packages/plugin-homeassistant` | `@opennest/plugin-homeassistant` | Home Assistant driver (REST + websocket), shipped as a plugin | peer: `devices`, `lang-core` (types only) (+ `effect`) |
 | `examples/playground` | `@opennest/playground` | Interactive TUI/REPL demo with 14 mock devices | `sdk` |
 
 Cross-package runtime and peer deps use `"workspace:^"` in package.json (devDependencies may use `"workspace:*"`), resolved by pnpm and published as `^x.y.z`.
@@ -80,9 +82,11 @@ pnpm handles topological ordering automatically. The dependency graph is:
 2. `devices` — depends on `lang-core` (types only).
 3. `vm` — depends on both `devices` + `lang-core`.
 4. `sdk` — depends on `lang-core` + `devices` + `vm`.
-5. `mcp` — depends on `sdk` + `vm` + `devices`; nothing depends on it.
-6. `examples/playground` (TUI) and `examples/web-playground` — depend on `sdk`.
-7. `lang-core`'s `build:prompt` requires `dist/` to exist, so `build` must run first.
+5. `rules` — depends on `vm` + `lang-core`.
+6. `mcp` — depends on `sdk` + `vm` + `devices` + `rules`; nothing depends on it.
+7. `plugin-homeassistant` — peer-depends on `devices` + `lang-core`; nothing depends on it.
+8. `examples/playground` (TUI) and `examples/web-playground` — depend on `sdk`.
+9. `lang-core`'s `build:prompt` requires `dist/` to exist, so `build` must run first.
 
 ## Module system
 
@@ -92,9 +96,9 @@ All packages are **ESM-only** (`"type": "module"`) using **nodenext** module res
 
 Use `import type { ... }` for type-only imports — required by `verbatimModuleSyntax: true`.
 
-Every published package declares `exports` in its package.json, which blocks deep `dist/` imports: only the listed entry points can be imported. Most packages only expose their root. `@opennest/vm` has two entry points: `@opennest/vm` (Promise API) and `@opennest/vm/effect` (Effect API, see "Effect core"). `@opennest/devices` has two as well: `@opennest/devices` and `@opennest/devices/drivers/mock` (`MockDriver` alone, without Node built-ins, used by the web playground).
+Every published package declares `exports` in its package.json, which blocks deep `dist/` imports: only the listed entry points can be imported. Most packages only expose their root. `@opennest/vm` has two entry points: `@opennest/vm` (Promise API) and `@opennest/vm/effect` (Effect API, see "Effect core"). `@opennest/devices` has two as well: `@opennest/devices` and `@opennest/devices/drivers/mock` (`MockDriver` alone, without Node built-ins or `semver`, used by the web playground).
 
-The `effect` dependency (pinned `~4.1.5`, because the HA client's sync-send invariant relies on 4.1.5 internals) exists in `packages/devices` and `packages/vm` **only** — `lang-core`, `sdk`, `mcp` and `examples/*` must not depend on it.
+The `effect` dependency (pinned `~4.1.5`, because the HA client's sync-send invariant relies on 4.1.5 internals) exists in `packages/vm` and `packages/plugin-homeassistant` **only** — `lang-core`, `devices`, `sdk`, `rules`, `mcp` and `examples/*` must not depend on it.
 
 ## TypeScript config
 
@@ -139,7 +143,8 @@ Key flags:
 - `sdk` is covered by `client.test.ts` (end-to-end via `MockDriver`).
 - `vm-opentelemetry` has its own tests (`normalizer.test.ts`, `OpenTelemetryTraceSink.test.ts`).
 - `vm` tests create devices inline with `MockDriver` + `seed()`. No external fixture files are required at runtime. `packages/vm/__fixtures__/inventory.yaml` is a sample inventory (7 devices, English rooms) used e.g. by the MCP README to run the server; the vm tests don't need it.
-- `devices` tests use temporary YAML files in `/tmp/` for registry tests. `homeassistant.test.ts` uses `vi.stubGlobal("fetch", ...)` to mock HTTP calls.
+- `devices` tests use temporary YAML files (and plugin folders) under the OS temp directory for registry and plugin tests.
+- `plugin-homeassistant` tests cover the HA driver; `homeassistant.test.ts` uses `vi.stubGlobal("fetch", ...)` to mock HTTP calls.
 
 ## Architecture notes
 
@@ -149,8 +154,8 @@ Key flags:
 - **VM (Effect)**: `runCommand(command, context, options?: RunOptions) → Effect<EffectVMResult, VMInfraError>`, exported from `@opennest/vm/effect`.
 - **Parser**: `parseHomeDSL(source: string) → ParseResult` in `packages/lang-core/src/parser/parser.ts`.
 - **Prompt**: `new OpenNestPrompt(devices, rooms, owners?, tags?).prompt(options?)` in `packages/lang-core/src/prompt/generator.ts` (defaults: `DEFAULT_DEVICES`, `DEFAULT_ROOMS`, `DEFAULT_OWNERS`, `DEFAULT_TAGS`). `OpenNestClient.buildPrompt()` wraps it.
-- **Registry**: `DeviceRegistry.fromYaml(path: string)` (reads the inventory from a YAML **file path**) in `packages/devices/src/registry.ts`.
-- **HA websocket client**: `@opennest/devices` also exports `HAWebSocketClient`, `toHaWsUrl` and the `HAIncomingMessage` type (used by the MCP approval channel).
+- **Registry**: `DeviceRegistry.load(path: string, options?: { plugins }) → Promise<DeviceRegistry>` (async: reads the inventory from a YAML **file path** and imports its `plugins:` entries) in `packages/devices/src/registry.ts`. `new DeviceRegistry(inventory, options?)` is the synchronous form (built-in `mock` + `options.plugins`, ignores `inventory.plugins`). See "Plugins".
+- **HA websocket client**: `@opennest/plugin-homeassistant` also exports `HAWebSocketClient`, `toHaWsUrl` and the `HAIncomingMessage` type (used by the MCP approval channel).
 - **AST Builders**: `buildProgram()`, `buildAction()`, `buildAssignment()`, `buildQuery()`, `buildIncrement()`, `buildRoomSelector()`, `buildOwnerSelector()`, `buildTagSelector()` in `packages/lang-core/src/ast/builders.ts`.
 - **SDK**: `OpenNestClient` in `packages/sdk/src/client.ts` — high-level facade (`parse`/`execute`/`runDsl`/`resume`/`cancel`/`getSession`) + `buildPrompt` + `analyze`. See `packages/sdk/README.md` for the full surface.
 
@@ -173,7 +178,7 @@ Commands `execute_action` and `execute_statement` build a `Program` internally v
 
 - `VMContext = { devices: Device[], session?: Session, middleware?: Middleware[], eventBus?: VMEventBus }`. Devices embed a `DeviceDriver` instance, not a driver name.
 - `Device` = `{ id, type, room, name, owners?, tags?, driver: DeviceDriver, driverConfig }`.
-- `DeviceDriver` (in `packages/devices/src/drivers/interface.ts`) exposes: `name`, `init()`, `getProperty()`, `setProperty()`, `executeAction()`. The `getProperty()`, `setProperty()`, and `executeAction()` methods each accept an optional trailing `runtime?: DriverRuntimeContext` argument (`{ programId: string, signal?: AbortSignal }`) identifying the current program run. `signal` aborts reads at any time; a write already sent is never aborted (the signal is only checked before sending). Optional methods: `whenReady()`, `validateDeviceConfig()`, `getVerificationStrategy()`, `subscribeProperty()` (see "State verification").
+- `DeviceDriver` (in `packages/devices/src/drivers/interface.ts`) exposes: `name`, `init()`, `close()` (required), `getProperty()`, `setProperty()`, `executeAction()`. The `getProperty()`, `setProperty()`, and `executeAction()` methods each accept an optional trailing `runtime?: DriverRuntimeContext` argument (`{ programId: string, signal?: AbortSignal }`) identifying the current program run. `signal` aborts reads at any time; a write already sent is never aborted (the signal is only checked before sending). Optional methods: `whenReady()`, `validateDeviceConfig()`, `getVerificationStrategy()`, `subscribeProperty()` (see "State verification").
 - `Session` carries: `programId` (stable per program run), `variables`, `argVariables` (named action-argument bundles), `it`, `history`, `cursor`, `resolvedIds`, `variableResolvedIds`, `variableModifiers`, `pendingInteraction`, `_pendingProgram`, and the optional `suggestions` (open follow-up suggestions, plain JSON), `_suggestionCandidates` (internal: suggestions being collected during a run) and `_pendingFollowUp` (internal: a suspended follow-up run).
 
 ### VMResult
@@ -189,14 +194,27 @@ Commands `execute_action` and `execute_statement` build a `Program` internally v
 
 ### Effect core
 
-Effect v4 (`effect@~4.1.5`) is an **internal** implementation detail of `devices` and `vm`. The public API stays Promise-based: `executeCommand`, `DeviceDriver`, `Middleware`, `VMEventBus` are unchanged, and drivers/middleware written with plain Promises keep working.
+Effect v4 (`effect@~4.1.5`) is an **internal** implementation detail of `vm` and `plugin-homeassistant`. The public API stays Promise-based: `executeCommand`, `DeviceDriver`, `Middleware`, `VMEventBus` are unchanged, and drivers/middleware written with plain Promises keep working.
 
 - **Façades**: Promise functions (`executeCommand`, `verifyState`, `observeState`, `executePlannedAction`, `runMiddlewarePipeline`...) wrap `...Effect` twins. They run through `runPromiseRethrowingOriginal` (`packages/vm/src/effect/run.ts`): a rejection carries the **original error instance** thrown by the driver/middleware (not the wrapper), so `instanceof` and messages are preserved.
 - **Typed infrastructure errors** (`packages/vm/src/effect/errors.ts`, `Data.TaggedError`): `DriverError { deviceId, operation: 'get'|'set'|'action', cause }` and `MiddlewareError { middlewareName, cause }` (a middleware threw something that is not a flow-control signal); union `VMInfraError`. They only live in the Effect error channel; **business outcomes** (blocked, skipped, ambiguity, validation errors, failed resume preconditions...) stay in `VMResult`.
 - **Driver bridge** (`effect/driver.ts`): `readProperty` / `writeProperty` / `invokeAction` turn a driver Promise into an `Effect<_, DriverError>` and hand the driver an `AbortSignal` (combined with any `runtime.signal`) in `DriverRuntimeContext.signal`. Writes/actions additionally *await* the driver promise on interruption (a sent write runs to completion).
 - **`@opennest/vm/effect`** (`effect/index.ts`): `runCommand`, `RunOptions`, `EffectVMResult`, `EffectVMStatus`, `DriverError`, `MiddlewareError`, `VMInfraError`. It also registers the default interaction handlers.
 - **Cooperative stop**: `runCommand(command, ctx, { stop })` where `stop: Effect<void>` requests the stop when it completes (`effect/stop.ts`: `StopToken`, `makeStopToken`, `neverStop`; `StopRequested` never leaves the interpreter). Semantics: the VM checks before each statement and before each write; a write already sent runs to completion (its driver promise is awaited); reads and verifications are abandoned (a sent action then reports `verification: not_observable`); the result is `EffectVMResult` with `status: 'interrupted'` and `completedStatements` (top-level statements finished), `executed` = history so far. The session is reset (`cursor = 0`, no pending program/interaction) but keeps `history`, `it` and variables. A stop has no effect once the run ended, including on `awaiting_interaction`. `executeCommand` never stops: `'interrupted'` is not part of `VMResult['status']`. Only `RunOptions.stop` yields a consistent partial result; a raw fiber interrupt of `runCommand` leaves trace nodes `Running` and the session mid-program (`cursor` may be > 0).
-- **HA websocket client** (`packages/devices/src/drivers/ha/ws-core.ts`): Effect implementation (connection-loop fiber, `Deferred`-based commands, heartbeat, backoff reconnect); `ws.ts` is the Promise façade (`HAWebSocketClient`). Typed errors in `ws-errors.ts` (`HAWsAuthError` — fatal, plain `Error` subclass —, `HAWsConnectionError`, `HAWsTimeoutError`, `HAWsCommandError`, `HAWsClosedError`, `HAWsAbortedError`). **Sync-send invariant**: a command is sent before `callService` returns and `isReady()` stays synchronous. This relies on Effect 4.1.5 internals (`runFork`/`runPromise` evaluate synchronously up to the first suspension; completing a `Deferred` resumes waiters synchronously). Re-run `ws.test.ts` when upgrading `effect`.
+- **HA websocket client** (`packages/plugin-homeassistant/src/ha/ws-core.ts`): Effect implementation (connection-loop fiber, `Deferred`-based commands, heartbeat, backoff reconnect); `ws.ts` is the Promise façade (`HAWebSocketClient`). Typed errors in `ws-errors.ts` (`HAWsAuthError` — fatal, plain `Error` subclass —, `HAWsConnectionError`, `HAWsTimeoutError`, `HAWsCommandError`, `HAWsClosedError`, `HAWsAbortedError`). **Sync-send invariant**: a command is sent before `callService` returns and `isReady()` stays synchronous. This relies on Effect 4.1.5 internals (`runFork`/`runPromise` evaluate synchronously up to the first suspension; completing a `Deferred` resumes waiters synchronously). Re-run `ws.test.ts` when upgrading `effect`.
+
+### Plugins
+
+Drivers other than the built-in `mock` come from plugins (`packages/devices/src/plugins/`). A plugin is the **default export** of a module, shaped as `OpenNestPlugin`: `{ apiVersion, name, drivers?: [{ name, create(), configSchema? }] }`. It is checked by shape, not `instanceof`; unknown top-level keys, an `apiVersion` other than `PLUGIN_API_VERSION` (`1`) and two sources providing the same driver name are rejected with `PluginLoadError`.
+
+- **From the YAML**: `plugins:` lists paths or package names. `DeviceRegistry.load` imports them, so the inventory is equivalent to code. Paths (`./`, `../`, `/`) are relative to the YAML file and take no version range.
+- **Versions**: a package-name entry may be `name@range` (npm ranges, `semver`; split in `plugins/spec.ts`). Names (npm rules) and ranges are all checked before anything is imported.
+- **Search order** for a package name (`plugins/resolve.ts`): 1. `<yamlDir>/.opennest/plugins/node_modules/<name>`; 2. `<dir>/node_modules/<name>` from the YAML directory up to and including the nearest directory holding a `package.json` (only the YAML directory when none); 3. `<devicesRoot>/node_modules/<name>` and `<X>/node_modules/<name>` where `<X>/node_modules` is the nearest `node_modules` directory containing the devices package. Nothing else; never the current working directory (it only locates a relative YAML path). A version-mismatched or untrusted copy is skipped with a recorded reason and the search goes on; the not-found error lists each candidate and why it was skipped, adds a hint when the trust rule refused a copy, and suggests `npm install --prefix "<yamlDir>/.opennest/plugins" --ignore-scripts <name>` or `npx -p @opennest/mcp -p <name> opennest-mcp`.
+- **Entry point** (`plugins/entry.ts`, package names and folder path entries): Node's rules for the root export — `exports` (`"."`, conditions `node`, `import`, `default`, arrays as fallback lists) wins and `main` is then ignored; a target must start with `./` with no `..` or `node_modules` segment; otherwise `main`, then `index.js`. The realpath of the entry must be inside the realpath of the package folder. A violating package-name copy is skipped with the reason; a violating folder path entry is a `PluginLoadError`.
+- **Trust rule** (`plugins/trust.ts`; POSIX only, package-name candidates only): a copy is skipped when one of these is writable by others (`mode & 0o002`), owned by a uid other than the current one and `0`, or cannot be stat-ed (fail closed): its `node_modules` directory, scope directory, package directory, `package.json` (before it is read), every directory from the realpath of the package down to the entry, and the entry file. Not applied when `process.getuid` is undefined. So a plugin on a volume owned by another uid is refused: pass it in code. Limits: only the entry is checked, not the plugin's module graph nor its own dependencies; parents of `node_modules` are not checked, so a non-sticky world-writable parent leaves a short time-of-check/time-of-use window.
+- **From code**: `options.plugins` of `new DeviceRegistry(...)`, `DeviceRegistry.load(...)` and `OpenNestClient.fromYaml(...)`. A code plugin wins over a YAML package-name entry naming it, which is then not imported (name compared without the range, no version check).
+- **Provenance**: `registry.getPluginProvenance()` returns `PluginProvenance[]` (`{ name, source: 'code' | 'inventory', entry?, file?, version?, skipped }`). `@opennest/devices` writes nothing to stdout/stderr; only the MCP CLI prints the inventory plugins, on **stderr** (stdout is the MCP protocol): `OpenNest plugin <name>[ <version>] loaded from <file>`, then one `  skipped <dir>: <reason>` line per skipped copy.
+- **`configSchema`**: the JSON Schema of `drivers.<name>`. Descriptive only, never enforced by the core; `DeviceRegistry.getDriverSchemas()` exposes the schemas of every available driver that declares one.
 
 ### State verification
 
@@ -288,6 +306,9 @@ Some interactions must be answered by the user, never by the agent driving the r
 - **Enforce (MCP)**: `runtime.ts` never projects an interaction with `approval` to the agent and resumes it only from a human channel. Channels (`HumanApprovalChannel`) are tried strongest first, skipping weaker ones: Home Assistant notifications (`out_of_band_code`, code or actionable mode), then MCP elicitation (`client_elicitation` only; it trusts the client). The agent sees `waiting_for_approval` and can only relay a code or ask for a check (`respond { type: 'approval' }`).
 - **Fail-closed**: no path resolves an approval from an agent-supplied `confirmed` value; with no usable channel, or after a denial or expiry, the program does not go on. Codes and secrets never appear in a `ToolResult`, `get_session`, errors or logs. Secret questions are always refused (no channel can collect them yet).
 - **Policy**: the `approval` inventory section (`approval/policy.ts`), loaded by the CLI, which installs the middleware (`createOpenNestServer` does not). Defaults apply even without the section: `lock`, `door`, `garage_door`, `alarm`, `alarm_panel` need `out_of_band_code`, except reads and the `lock` / `close` / `arm*` actions. First matching rule wins; a rule without `level` never lowers a default; an explicit level (including `none`) wins.
+### Operator rules
+
+`@opennest/rules` turns the inventory's `middlewares:` section into a standard `Middleware[]` (`parseRules(section, { timezone, now, env })` → `Rules { middleware, summaries, takeAdjustments(programId) }`). The application ships the code (fixed catalog: `block`, `clamp`, `set`, `confirm`, `ask`); the YAML only chooses and configures it, so no third-party code is loaded. `when:` conditions use a small rule language (`condition/`: lexer, parser, static check, evaluator) that never evaluates code and builds no regular expression from YAML. Everything is validated at startup (`RulesConfigError` with a path such as `middlewares[2].config.max`, and the column for expressions). Rules run in YAML order, before any middleware the application adds itself. A rule is named `rule:<id>` or `rule:<index>:<use>`. `{ env: NAME }` secrets are read at startup (missing or empty = startup error) and never logged. Rewrites are recorded in an `AdjustmentLog` keyed by `programId`; the MCP runtime reports them as `adjustments` on completed and failed results, only for values actually written. The package writes nothing to stdout/stderr (the MCP CLI prints one stderr line per rule). `DeviceRegistry#getInventory()` gives applications their own YAML sections. Details: [`packages/rules/README.md`](packages/rules/README.md).
 
 ### Pre-execution validation
 
@@ -358,7 +379,7 @@ Defined in `packages/lang-core/src/prompt/defaults.ts`:
 vitest.coverage.config.ts  # Root vitest config used by `pnpm run test:coverage` (and CI)
 .changeset/              # Changesets config + pending changesets
 scripts/                 # Release checks (see "Release")
-  check-manifests.mjs    # Are the 6 package.json files publishable?
+  check-manifests.mjs    # Are the 8 package.json files publishable?
   check-tarballs.mjs     # Packs, inspects, installs and uses the tarballs
   lib/
     manifest-rules.mjs   # PUBLISHED_PACKAGES + manifest rules (+ manifest-rules.test.mjs)
@@ -367,16 +388,21 @@ packages/
     src/
       index.ts           # Re-exports everything
       types.ts           # Device, DeviceEntry, InventoryYaml types
-      registry.ts        # DeviceRegistry class (fromYaml, getDevices, etc.)
+      registry.ts        # DeviceRegistry class (load, getDevices, getInventory, getDriverSchemas, etc.)
+      prompt.ts          # extractPromptDefinitions() — prompt definitions from an inventory
       drivers/
         interface.ts     # DeviceDriver interface, DriverRuntimeContext ({ programId, signal? })
         mock.ts          # MockDriver (in-memory property store)
-        homeassistant.ts # HADriver (REST API via fetch + websocket)
-        ha/
-          ws-core.ts     # Effect HA websocket client (connection loop, commands, subscriptions)
-          ws-errors.ts   # HAWs*Error types (HAWsAuthError, tagged errors, HAWsError union)
-          ws.ts          # HAWebSocketClient — Promise façade over ws-core
-          binding.ts, validate.ts, values.ts, args.ts  # HA device config binding/validation/mapping
+      plugins/
+        types.ts         # OpenNestPlugin, DriverPluginEntry, PLUGIN_API_VERSION
+        errors.ts        # PluginLoadError
+        spec.ts          # parsePluginSpec() — `name@range` entries, isPathEntry()
+        resolve.ts       # resolvePluginEntry() — YAML entry → file to import (bounded search)
+        entry.ts         # packageEntry() — Node-like entry rules, realpath containment
+        trust.ts         # checkTrusted() — ssh-like ownership/permission rule
+        load.ts          # loadPluginEntries() — imports and checks the YAML plugins
+        check.ts         # assertPlugin() / assertDriver() — shape checks
+        hints.ts         # unknownDriverMessage() — hint for a driver no plugin provides
   lang-core/
     src/
       index.ts           # Re-exports everything
@@ -458,6 +484,17 @@ packages/
       index.ts           # Re-exports (OpenNestClient + types)
       client.ts          # OpenNestClient facade (parse/execute/runDsl/resume/cancel/getSession)
       client.test.ts     # vitest tests (e2e via MockDriver)
+  rules/
+    src/
+      index.ts           # Public API — parseRules, parseCondition, RulesConfigError, catalog factories
+      section.ts         # parseRules() — validates the `middlewares:` section, builds the Middleware[]
+      errors.ts          # RulesConfigError (path + column)
+      clock.ts           # createClock() — time / weekday / date in a timezone, injectable now
+      template.ts        # {device} / {room} / ... message templates
+      adjustments.ts     # AdjustmentLog — rewrites by programId, bounded
+      values.ts          # Literal conversions, signed deltas
+      condition/         # lexer, parser, check (static types), evaluate, facts
+      catalog/           # block, clamp, set, confirm, ask (+ outcome.ts shared helpers)
   mcp/
     src/
       index.ts           # Public API — createOpenNestServer, createGuardedRuntime, types
@@ -477,6 +514,18 @@ packages/
       session.ts         # toSessionSummary() — sanitized session projection
       schemas.ts         # zod input schemas for the tools
       instructions.ts    # buildInstructions() — handshake instructions + DSL reference
+  plugin-homeassistant/
+    src/
+      index.ts           # Default export: the plugin (+ HADriver and binding types)
+      config-schema.ts   # HA_CONFIG_SCHEMA — JSON Schema of `drivers.homeassistant`
+      homeassistant.ts   # HADriver (REST API via fetch + websocket)
+      ha/
+        ws-core.ts       # Effect HA websocket client (connection loop, commands, subscriptions)
+        ws-errors.ts     # HAWs*Error types (HAWsAuthError, tagged errors, HAWsError union)
+        ws.ts            # HAWebSocketClient — Promise façade over ws-core
+        binding.ts, validate.ts, values.ts, args.ts  # HA device config binding/validation/mapping
+    examples/
+      inventory.ha.yaml  # Sample Home Assistant inventory
 examples/
   playground/
     src/

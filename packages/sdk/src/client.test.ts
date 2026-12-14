@@ -2,7 +2,11 @@ import { describe, it, expect, vi } from 'vitest'
 import { writeFileSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { MockDriver, DeviceRegistry } from '@opennest/devices'
+import {
+  MockDriver,
+  DeviceRegistry,
+  PLUGIN_API_VERSION,
+} from '@opennest/devices'
 import {
   createAsk,
   createConfirmationMiddleware,
@@ -14,6 +18,7 @@ import {
   defineSuggestion as defineSuggestionFromIndex,
 } from './index.js'
 import { OpenNestClient } from './client.js'
+import type { OpenNestPlugin } from './index.js'
 import type { Device, Middleware, UserInteraction } from '@opennest/vm'
 
 interface MakeClientOptions {
@@ -539,12 +544,12 @@ devices:
     actions: []
 `
 
-function writeTempYaml(name: string): string {
+function writeTempYaml(name: string, content: string = FROM_YAML): string {
   const path = join(
     tmpdir(),
     `opennest-sdk-${name}-${process.pid}-${Math.random().toString(36).slice(2)}.yaml`,
   )
-  writeFileSync(path, FROM_YAML, 'utf-8')
+  writeFileSync(path, content, 'utf-8')
   return path
 }
 
@@ -600,6 +605,32 @@ describe('OpenNestClient.fromYaml', () => {
       expect(result.status).toBe('success')
       expect(events).toContain('program:begin')
       expect(events).toContain('program:end')
+    } finally {
+      unlinkSync(path)
+    }
+  })
+
+  it('forwards plugins through fromYaml', async () => {
+    const path = writeTempYaml(
+      'plugins',
+      FROM_YAML.replace('  mock:\n    latency: 0', '  fake: {}').replace(
+        'driver: mock',
+        'driver: fake',
+      ),
+    )
+    try {
+      const driver = new MockDriver()
+      const plugin: OpenNestPlugin = {
+        apiVersion: PLUGIN_API_VERSION,
+        name: 'opennest-plugin-fake',
+        drivers: [{ name: 'fake', create: () => driver }],
+      }
+      const client = await OpenNestClient.fromYaml(path, { plugins: [plugin] })
+
+      const result = await client.runDsl('tv[living_room].power = on')
+
+      expect(result.status).toBe('success')
+      expect(await driver.getProperty('tv_living_room', 'power')).toBe(true)
     } finally {
       unlinkSync(path)
     }

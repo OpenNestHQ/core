@@ -1,4 +1,7 @@
-import type { HAIncomingMessage, HAWebSocketClient } from '@opennest/devices'
+import type {
+  HAIncomingMessage,
+  HAWebSocketClient,
+} from '@opennest/plugin-homeassistant'
 import type { ApprovalSubjectAction } from '@opennest/vm'
 import type { ApprovalRequest, HumanApprovalChannel } from './channel.js'
 import { CodeBook } from './codes.js'

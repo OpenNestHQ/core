@@ -27,6 +27,12 @@ describe('buildInstructions', () => {
     expect(text).toContain('as `value` for `choice`')
   })
 
+  it('documents adjustments and operator rules', () => {
+    expect(text).toContain('adjustments')
+    expect(text).toContain('requested, applied, rule')
+    expect(text).toContain('operator rules')
+  })
+
   it('lists the main public error codes', () => {
     for (const code of [
       'parse_error',

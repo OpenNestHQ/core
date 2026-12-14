@@ -1478,6 +1478,59 @@ describe('HADriver', () => {
     })
   })
 
+  describe('setProperty — values converted by the VM', () => {
+    // The VM converts DSL literals to the declared property type before the
+    // driver call: `locked = true` arrives as boolean true, `mode = off` on a
+    // string property as the text "off".
+    it('should turn on for a converted boolean true (inferred strategy)', async () => {
+      const calls: { url: string }[] = []
+      mockFetch(url => {
+        if (url.includes('/states/')) return jsonResponse({ state: 'off' })
+        calls.push({ url })
+        return jsonResponse([])
+      })
+
+      const driver = await initDriver()
+      await driver.setProperty('d1', 'locked', true, {
+        properties: { locked: { type: 'boolean', entity: 'switch.door_lock' } },
+      })
+
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.url).toContain('/api/services/switch/turn_on')
+    })
+
+    it('should map a converted string "off" through map_set', async () => {
+      const calls: { url: string; body: string }[] = []
+      mockFetch((url, init) => {
+        calls.push({ url, body: init?.body?.toString() ?? '' })
+        return jsonResponse([])
+      })
+
+      const driver = await initDriver()
+      await driver.setProperty('d1', 'mode', 'off', {
+        properties: {
+          mode: {
+            type: 'string',
+            values: ['heat', 'cool', 'off'],
+            entity: 'climate.office',
+            map_set: { heat: 'heat', cool: 'cool', off: 'off' },
+            set: {
+              kind: 'service',
+              service: 'climate.set_hvac_mode',
+              key: 'hvac_mode',
+            },
+          },
+        },
+      })
+
+      expect(calls[0]!.url).toContain('/api/services/climate/set_hvac_mode')
+      expect(JSON.parse(calls[0]!.body)).toEqual({
+        entity_id: 'climate.office',
+        hvac_mode: 'off',
+      })
+    })
+  })
+
   describe('setProperty — set strategies', () => {
     it('should call the declared service with the value under the declared key', async () => {
       const calls: { url: string; body: string }[] = []

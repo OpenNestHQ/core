@@ -55,4 +55,8 @@ export type {
   JsonValue,
 } from '@opennest/vm'
 
-export type { DeviceRegistry, PromptDefinitions } from '@opennest/devices'
+export type {
+  DeviceRegistry,
+  OpenNestPlugin,
+  PromptDefinitions,
+} from '@opennest/devices'

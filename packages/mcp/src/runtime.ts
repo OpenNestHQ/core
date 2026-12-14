@@ -10,6 +10,7 @@ import type {
 } from '@opennest/sdk'
 import { compareAssurance } from '@opennest/vm'
 import type { ApprovalRequirement } from '@opennest/vm'
+import type { Adjustment } from '@opennest/rules'
 import { toToolResult } from './result.js'
 import type {
   ApprovalPrompt,
@@ -267,7 +268,11 @@ function classifyFeedback(feedback: DSLFeedback): ToolResult | null {
 
 export function createGuardedRuntime(
   client: InteractionClient,
-  options?: { maxFailedResumes?: number; approval?: ApprovalOptions },
+  options?: {
+    maxFailedResumes?: number
+    approval?: ApprovalOptions
+    takeAdjustments?: (programId: string) => Adjustment[]
+  },
 ): GuardedRuntime {
   const maxFailedResumes =
     options?.maxFailedResumes ?? DEFAULT_MAX_FAILED_RESUMES
@@ -277,6 +282,31 @@ export function createGuardedRuntime(
   let pendingApproval: PendingApproval | null = null
   // The interaction a `needs_elicitation` result asked the client about.
   let pendingElicitation: ElicitableInteraction | null = null
+  const takeAdjustments = options?.takeAdjustments
+
+  // Take the rewrites once the program is over (completed or in error), so a
+  // later result never reports a finished program's. While it waits for the
+  // user they stay in the log: the completed result after `respond` reports
+  // them, so no rewrite is silent.
+  const projectResult = (
+    result: RunResult,
+    executedFrom: number,
+  ): ToolResult => {
+    if (
+      result.status === 'awaiting_interaction' ||
+      takeAdjustments === undefined
+    ) {
+      return toToolResult(result, { executedFrom })
+    }
+    let adjustments: Adjustment[] = []
+    try {
+      adjustments = takeAdjustments(client.getSession().programId)
+    } catch {
+      // Adjustments are informational: a failure here must not turn an
+      // executed program into an error result.
+    }
+    return toToolResult(result, { executedFrom, adjustments })
+  }
   let failedResumes = 0
   // When recent approval requests failed, and until when approvals pause.
   let failedApprovals: number[] = []
@@ -349,7 +379,7 @@ export function createGuardedRuntime(
     const interaction = result.interaction
     const requirement = approvalOf(interaction)
     if (interaction === null || requirement === undefined) {
-      return toToolResult(result, { executedFrom: executedBaseline })
+      return projectResult(result, executedBaseline)
     }
     releasePending()
     pendingElicitation = null

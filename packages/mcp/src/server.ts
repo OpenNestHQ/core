@@ -12,6 +12,7 @@ import type {
   ServerContext,
 } from '@modelcontextprotocol/server'
 import type { z } from 'zod'
+import type { Adjustment } from '@opennest/rules'
 import type { Session } from '@opennest/sdk'
 import { buildInstructions } from './instructions.js'
 import type { ElicitationOutcome } from './approval/elicitation.js'
@@ -56,6 +57,8 @@ export interface OpenNestServerOptions {
   maxFailedResumes?: number
   /** The channels that can reach a human for actions needing approval. */
   approval?: ApprovalOptions
+  /** Drains the rewrites made by operator rules during a program run. */
+  takeAdjustments?: (programId: string) => Adjustment[]
 }
 
 const PUSH_WAIT_NOTE =
@@ -270,13 +273,15 @@ function createElicitingTool(
 export function createOpenNestServer(
   options: OpenNestServerOptions,
 ): McpServer {
-  const { client, devices, maxFailedResumes, approval } = options
+  const { client, devices, maxFailedResumes, approval, takeAdjustments } =
+    options
   const reference = client.buildPrompt()
   const deps = {
     client,
     runtime: createGuardedRuntime(client, {
       ...(maxFailedResumes !== undefined ? { maxFailedResumes } : {}),
       ...(approval !== undefined ? { approval } : {}),
+      ...(takeAdjustments !== undefined ? { takeAdjustments } : {}),
     }),
   }
   const enqueue = createQueue()

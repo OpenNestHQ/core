@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { VerificationStrategy } from '@opennest/lang-core'
-import type { DeviceDriver, DriverRuntimeContext } from './interface.js'
+import type { DeviceDriver, DriverRuntimeContext } from '@opennest/devices'
 import {
   interpolateFields,
   normalizeActionConfig,
