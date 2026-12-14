@@ -124,9 +124,11 @@ function withCurrent(
 ): PlannedAction[] {
   const actions = [...batch]
   if (actions.includes(current)) return actions
+  // Replace an entry with the same fingerprint, else one with the same target,
+  // so the current action is always judged by its own need.
   const own = fingerprintWithValue(current)
-  if (actions.some(a => fingerprintWithValue(a) === own)) return actions
-  const index = actions.findIndex(a => sameTarget(a, current))
+  let index = actions.findIndex(a => fingerprintWithValue(a) === own)
+  if (index === -1) index = actions.findIndex(a => sameTarget(a, current))
   if (index === -1) {
     actions.push(current)
   } else {

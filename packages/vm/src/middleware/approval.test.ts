@@ -543,6 +543,52 @@ describe('createApprovalMiddleware', () => {
     expect(subjectValues(interactionOf(paused))).toEqual(['25'])
   })
 
+  describe('judges the current action by its own need when it copies its planned entry', () => {
+    /** Copies the action unchanged; `requireApproval` can tell copies apart. */
+    function copier(copies: WeakSet<PlannedAction>): Middleware {
+      return async (ctx, next) => {
+        ctx.action = { ...ctx.action }
+        copies.add(ctx.action)
+        return next()
+      }
+    }
+
+    it('uses the level of the copy', async () => {
+      const copies = new WeakSet<PlannedAction>()
+      const context = setup(
+        {
+          requireApproval: action =>
+            copies.has(action) ? 'device_signature' : 'client_elicitation',
+        },
+        [copier(copies)],
+      )
+
+      const paused = await run(context, 'thermostat[living_room].target = 18')
+
+      const interaction = interactionOf(paused)
+      expect(interaction.approval!.level).toBe('device_signature')
+      expect(subjectValues(interaction)).toEqual(['18'])
+    })
+
+    it('lists the copy when the planned entry needs no approval', async () => {
+      const copies = new WeakSet<PlannedAction>()
+      const context = setup(
+        {
+          requireApproval: action =>
+            copies.has(action) ? 'out_of_band_code' : false,
+        },
+        [copier(copies)],
+      )
+
+      const paused = await run(context, 'thermostat[living_room].target = 18')
+
+      const interaction = interactionOf(paused)
+      expect(interaction.approval!.level).toBe('out_of_band_code')
+      expect(subjectIds(interaction)).toEqual(['thermostat_living_room'])
+      expect(await read(context, 'thermostat_living_room', 'target')).toBe(20)
+    })
+  })
+
   it('keeps at most 256 decisions, dropping the oldest first', async () => {
     const mw = createApprovalMiddleware({ requireApproval: locksOnly })
     const action: PlannedAction = {
