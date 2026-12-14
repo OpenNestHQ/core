@@ -17,7 +17,7 @@ import type { Session } from '@opennest/sdk'
 import { buildInstructions } from './instructions.js'
 import type { ElicitationOutcome } from './approval/elicitation.js'
 import type { ToolResult } from './result.js'
-import { createGuardedRuntime } from './runtime.js'
+import { clampWaitMs, createGuardedRuntime } from './runtime.js'
 import type {
   ApprovalOptions,
   GuardedRuntime,
@@ -61,8 +61,13 @@ export interface OpenNestServerOptions {
   takeAdjustments?: (programId: string) => Adjustment[]
 }
 
-const PUSH_WAIT_NOTE =
-  'A push approval may wait up to ~20 s inline (other tools wait meanwhile).'
+/** Tells the agent how long a push approval is waited for inline. */
+function pushWaitNote(inlineWaitMs: number | undefined): string {
+  const seconds = Math.ceil(clampWaitMs(inlineWaitMs) / 1000)
+  return seconds === 0
+    ? 'A push approval is checked without waiting inline.'
+    : `A push approval may wait up to ${seconds} s inline (other tools wait meanwhile).`
+}
 
 /** Drop an `undefined` code: optional properties must be absent. */
 function toRespondAnswer(
@@ -285,6 +290,7 @@ export function createOpenNestServer(
     }),
   }
   const enqueue = createQueue()
+  const pushWait = pushWaitNote(approval?.inlineWaitMs)
 
   const server = new McpServer(
     { name: 'opennest', version: '0.1.0' },
@@ -299,7 +305,7 @@ export function createOpenNestServer(
     'run_dsl',
     {
       title: 'Run HomeDSL',
-      description: `Parse, validate and execute a HomeDSL program. Set dryRun to only check it. If the result is \`waiting_for_user\`, ask the user and answer with \`respond\`. ${PUSH_WAIT_NOTE}`,
+      description: `Parse, validate and execute a HomeDSL program. Set dryRun to only check it. If the result is \`waiting_for_user\`, ask the user and answer with \`respond\`. ${pushWait}`,
       inputSchema: runDslInputSchema,
       annotations: { destructiveHint: true, openWorldHint: true },
     },
@@ -316,7 +322,7 @@ export function createOpenNestServer(
     'respond',
     {
       title: 'Respond to interaction',
-      description: `Answer the pending interaction of a \`waiting_for_user\` result, or pass the user's approval code for a \`waiting_for_approval\` result ({ "type": "approval", "code" }). The \`type\` must match; no id is needed. ${PUSH_WAIT_NOTE}`,
+      description: `Answer the pending interaction of a \`waiting_for_user\` result, or pass the user's approval code for a \`waiting_for_approval\` result ({ "type": "approval", "code" }). The \`type\` must match; no id is needed. ${pushWait}`,
       inputSchema: respondInputSchema,
       annotations: { destructiveHint: true, openWorldHint: true },
     },
@@ -329,7 +335,7 @@ export function createOpenNestServer(
     'answer_suggestion',
     {
       title: 'Answer a suggestion',
-      description: `Answer an optional follow-up \`suggestions[]\` entry of a completed result, with the user's own answer. The \`type\` must match the suggestion. ${PUSH_WAIT_NOTE}`,
+      description: `Answer an optional follow-up \`suggestions[]\` entry of a completed result, with the user's own answer. The \`type\` must match the suggestion. ${pushWait}`,
       inputSchema: answerSuggestionInputSchema,
       annotations: { destructiveHint: true, openWorldHint: true },
     },

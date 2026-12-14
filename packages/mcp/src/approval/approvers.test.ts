@@ -83,7 +83,7 @@ describe('resolveApprovers', () => {
     expect(resolveApprovers(requirement, [])).toEqual(['alice'])
   })
 
-  it('asks a question of the route approvers, else of the defaults', () => {
+  it('stays total for a question, which never reaches a channel', () => {
     expect(
       resolveApprovers(question({ approvers: ['bob'] }), ['carol']),
     ).toEqual(['bob'])

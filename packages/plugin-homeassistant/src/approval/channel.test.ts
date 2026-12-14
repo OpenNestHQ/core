@@ -270,17 +270,15 @@ describe('createHomeAssistantChannel', () => {
     expect(channel.supports(approvalRequest(['alice']))).toBe(false)
   })
 
-  it('sends questions to their approvers like actions', async () => {
+  it('declines questions: only elicitation can carry an answer', async () => {
     const posts = stubFetch()
     const channel = makeChannel()
 
-    expect(channel.supports(QUESTION)).toBe(true)
-    await channel.request(QUESTION)
-
-    expect(targets(posts)).toEqual(['mobile_app_bob'])
-    expect(posts[0]?.body.message).toMatch(
-      /^Answer to "How long\?"\nCode: \d{6} /,
+    expect(channel.supports(QUESTION)).toBe(false)
+    await expect(channel.request(QUESTION)).rejects.toThrow(
+      'No Home Assistant notify target for this approval',
     )
+    expect(posts).toEqual([])
   })
 
   it('rejects on HTTP error', async () => {

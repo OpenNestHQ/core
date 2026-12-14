@@ -52,6 +52,9 @@ describe('buildInstructions', () => {
     expect(text).toMatch(/you cannot approve/i)
     expect(text).toMatch(/approve on their phone/i)
     expect(text).toContain('{ type: "approval", code }')
+    // The wait is configurable: no fixed duration is promised.
+    expect(text).toContain('it may wait a few seconds')
+    expect(text).not.toContain('~20 s')
   })
 
   it('tells the agent an approval happened', () => {

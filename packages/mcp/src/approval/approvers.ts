@@ -4,8 +4,10 @@ import type { ApprovalRequirement } from '@opennest/vm'
  * The people who may approve `requirement`: the approvers of its route when
  * the rule names them; otherwise, per action, the device owners, or
  * `defaultApprovers` for a device nobody owns (an owned device never falls
- * back to them), keeping only those common to every action of a batch. A
- * question has no device: the route's approvers, else `defaultApprovers`.
+ * back to them), keeping only those common to every action of a batch. Only
+ * action approvals go to channels; a question is answered through elicitation
+ * only, and the function merely stays total for it (the route's approvers,
+ * else `defaultApprovers`).
  */
 export function resolveApprovers(
   requirement: ApprovalRequirement,

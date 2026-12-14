@@ -95,7 +95,7 @@ export interface ApprovalOptions {
    * equal levels keep this order.
    */
   channels: HumanApprovalChannel[]
-  /** Who approves for a device without owners, and a question without `to`. */
+  /** Who approves for a device without owners. */
   defaultApprovers?: string[]
   /** How long a push approval may be waited for inline, in ms. */
   inlineWaitMs?: number
@@ -110,6 +110,10 @@ export const MAX_WRONG_CODES = 3
 export const MAX_FAILED_APPROVALS = 3
 /** The window those failures are counted in, and the cool-down length. */
 export const APPROVAL_COOLDOWN_MS = 10 * 60_000
+/** Approval requests sent to a human (push fatigue) per sliding window. */
+export const MAX_APPROVAL_REQUESTS = 6
+/** The window those requests are counted in. */
+export const APPROVAL_REQUEST_WINDOW_MS = 10 * 60_000
 export const DEFAULT_INLINE_WAIT_MS = 20_000
 /** Upper bound for the inline wait, so a huge value cannot overflow timers. */
 export const MAX_INLINE_WAIT_MS = 60_000
@@ -157,6 +161,8 @@ const INVALID_CODE_MESSAGE =
 const NO_PENDING_APPROVAL_MESSAGE = 'No approval is pending.'
 const COOLDOWN_MESSAGE =
   'Approvals are paused for 10 minutes after repeated failed or expired approval requests. The program was cancelled; try again later.'
+const TOO_MANY_REQUESTS_MESSAGE =
+  'Too many approval requests: approvals are paused for a few minutes.'
 const WRONG_CODES_MESSAGE =
   'Too many wrong codes; the approval request was cancelled. Run the program again to send a new code.'
 const RESUME_FAILED_MESSAGE =
@@ -164,11 +170,19 @@ const RESUME_FAILED_MESSAGE =
 const ANSWER_SUGGESTION_BLOCKED_MESSAGE =
   'Resolve the pending interaction with `respond`, or call `cancel`. `answer_suggestion` is disabled until then.'
 
-/** A ticket the runtime can rely on: a known method and a real expiry. */
-function isValidTicket(ticket: unknown): ticket is ApprovalTicket {
+/**
+ * A ticket the runtime can rely on: for this request, with a known method and
+ * a real expiry.
+ */
+function isValidTicket(
+  ticket: unknown,
+  request: ApprovalRequest,
+): ticket is ApprovalTicket {
   if (typeof ticket !== 'object' || ticket === null) return false
-  const { channel, method, expiresAt } = ticket as Partial<ApprovalTicket>
+  const { requestId, channel, method, expiresAt } =
+    ticket as Partial<ApprovalTicket>
   return (
+    requestId === request.requestId &&
     typeof channel === 'string' &&
     (method === 'code' || method === 'push') &&
     typeof expiresAt === 'number' &&
@@ -217,7 +231,8 @@ function approvalRequiredMessage(channel: string): string {
   return `This action needs the user's approval through ${channel}; answer with { "type": "approval" }.`
 }
 
-function clampWaitMs(value: number | undefined): number {
+/** The inline wait actually used for `inlineWaitMs`, in ms. */
+export function clampWaitMs(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) {
     return DEFAULT_INLINE_WAIT_MS
   }
@@ -342,6 +357,8 @@ export function createGuardedRuntime(
   // When recent approval requests failed, and until when approvals pause.
   let failedApprovals: number[] = []
   let pausedUntil = -Infinity
+  // When the approval requests of the current window reached a human.
+  let sentRequests: number[] = []
   // Invalid-answer counters per suggestion id, separate from `respond`'s.
   const failedSuggestions = new Map<string, number>()
   // Length of `session.history` when the current program started: the SDK's
@@ -403,6 +420,33 @@ export function createGuardedRuntime(
     }
   }
 
+  /** Requests sent in the current window, oldest first. */
+  const recentRequests = (): number[] => {
+    const at = now()
+    sentRequests = sentRequests.filter(
+      time => at - time < APPROVAL_REQUEST_WINDOW_MS,
+    )
+    return sentRequests
+  }
+
+  /** Whether one more request may reach a human (fail closed on a bad clock). */
+  const mayRequest = (): boolean =>
+    Number.isFinite(now()) && recentRequests().length < MAX_APPROVAL_REQUESTS
+
+  const recordRequest = (): void => {
+    sentRequests.push(now())
+  }
+
+  /** Asks the client to elicit the user, within the request limit. */
+  const offerElicitation = (
+    interaction: ElicitableInteraction,
+  ): RuntimeResult | null => {
+    if (!mayRequest()) return null
+    recordRequest()
+    pendingElicitation = interaction
+    return { status: 'needs_elicitation', form: toElicitationForm(interaction) }
+  }
+
   /** Approvals stay paused until the cool-down is over (fail closed). */
   const approvalsPaused = (): boolean => !(now() >= pausedUntil)
 
@@ -454,6 +498,11 @@ export function createGuardedRuntime(
     if (approvalsPaused()) {
       return endProgram(failedResult('approval_unavailable', COOLDOWN_MESSAGE))
     }
+    if (!mayRequest()) {
+      return endProgram(
+        failedResult('approval_unavailable', TOO_MANY_REQUESTS_MESSAGE),
+      )
+    }
     const request: ApprovalRequest = {
       requestId: randomBytes(16).toString('hex'),
       interactionId: interaction.id,
@@ -461,7 +510,11 @@ export function createGuardedRuntime(
       text: renderSubject(requirement.subject),
       approvers: resolveApprovers(requirement, defaultApprovers),
     }
-    const candidates = channels
+    // Only an action approval can be answered from a channel: a question
+    // needs a value, which only elicitation carries.
+    const pluginChannels =
+      requirement.subject.kind === 'actions' ? channels : []
+    const candidates = pluginChannels
       .filter(channel => {
         if (compareAssurance(channel.level, requirement.level) < 0) {
           return false
@@ -482,7 +535,9 @@ export function createGuardedRuntime(
       } catch {
         continue
       }
-      if (!isValidTicket(ticket)) {
+      // The channel answered: a human was reached, whatever the ticket.
+      recordRequest()
+      if (!isValidTicket(ticket, request)) {
         // Unusable ticket: treat it like a failed send.
         try {
           channel.release(ticket)
@@ -515,11 +570,11 @@ export function createGuardedRuntime(
       routeAllows(requirement, ELICITATION_ROUTE) &&
       isElicitable(interaction)
     ) {
-      pendingElicitation = interaction
-      return {
-        status: 'needs_elicitation',
-        form: toElicitationForm(interaction),
-      }
+      const offered = offerElicitation(interaction)
+      if (offered !== null) return offered
+      return endProgram(
+        failedResult('approval_unavailable', TOO_MANY_REQUESTS_MESSAGE),
+      )
     }
     return endProgram(failedResult('approval_unavailable', NO_CHANNEL_MESSAGE))
   }
@@ -713,7 +768,12 @@ export function createGuardedRuntime(
         failedResult('interaction_aborted', ABORT_MESSAGE),
       )
     }
-    return { status: 'needs_elicitation', form: toElicitationForm(interaction) }
+    return (
+      offerElicitation(interaction) ??
+      abandonElicitation(
+        failedResult('approval_unavailable', TOO_MANY_REQUESTS_MESSAGE),
+      )
+    )
   }
 
   const resolveElicitation = async (
@@ -871,10 +931,12 @@ export function createGuardedRuntime(
       if (pendingElicitation !== null) {
         // Checking an elicited approval asks the user again, if possible.
         if (env?.elicitation === true) {
-          return {
-            status: 'needs_elicitation',
-            form: toElicitationForm(pendingElicitation),
-          }
+          return (
+            offerElicitation(pendingElicitation) ??
+            abandonElicitation(
+              failedResult('approval_unavailable', TOO_MANY_REQUESTS_MESSAGE),
+            )
+          )
         }
         return abandonElicitation(
           failedResult('approval_unavailable', NO_CHANNEL_MESSAGE),

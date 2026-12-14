@@ -137,7 +137,7 @@ describe('createOpenNestServer', () => {
     expect(byName.run_dsl.annotations.destructiveHint).toBe(true)
     for (const name of ['run_dsl', 'respond', 'answer_suggestion']) {
       expect(byName[name].description).toContain(
-        'A push approval may wait up to ~20 s inline',
+        'A push approval may wait up to 20 s inline',
       )
     }
     await c.close()
@@ -202,12 +202,44 @@ describe('createOpenNestServer', () => {
     await c.close()
   })
 
+  it.each([
+    [
+      5_000,
+      'A push approval may wait up to 5 s inline (other tools wait meanwhile).',
+    ],
+    [
+      1_500,
+      'A push approval may wait up to 2 s inline (other tools wait meanwhile).',
+    ],
+    [0, 'A push approval is checked without waiting inline.'],
+    [
+      600_000,
+      'A push approval may wait up to 60 s inline (other tools wait meanwhile).',
+    ],
+  ])(
+    'describes the configured inline wait of %i ms',
+    async (inlineWaitMs, note) => {
+      const c = await connect({
+        client: stubClient(),
+        devices: DEVICES,
+        approval: { channels: [], inlineWaitMs },
+      })
+      const { result } = await c.request('tools/list')
+      for (const tool of result.tools.filter((t: Rpc) =>
+        ['run_dsl', 'respond', 'answer_suggestion'].includes(t.name),
+      )) {
+        expect(tool.description).toContain(note)
+      }
+      await c.close()
+    },
+  )
+
   it('describes the approval answer and the inline push wait', async () => {
     const c = await connect({ client: stubClient(), devices: DEVICES })
     const { result } = await c.request('tools/list')
     const byName = Object.fromEntries(result.tools.map((t: Rpc) => [t.name, t]))
     const wait =
-      'A push approval may wait up to ~20 s inline (other tools wait meanwhile).'
+      'A push approval may wait up to 20 s inline (other tools wait meanwhile).'
     expect(byName.respond.description).toBe(
       'Answer the pending interaction of a `waiting_for_user` result, or pass the user\'s approval code for a `waiting_for_approval` result ({ "type": "approval", "code" }). The `type` must match; no id is needed. ' +
         wait,

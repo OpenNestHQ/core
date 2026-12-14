@@ -396,14 +396,16 @@ describe('approval routing checks', () => {
   })
 
   it('rejects a secret question with no direct channel', () => {
-    const error = failure([
-      {
-        use: 'ask',
-        question: { type: 'text_input', message: 'PIN?' },
-        approval: { level: 'out_of_band_code', secret: true },
-        via: 'homeassistant',
-      },
-    ])
+    const error = failure(
+      [
+        {
+          use: 'ask',
+          question: { type: 'text_input', message: 'PIN?' },
+          approval: { level: 'out_of_band_code', secret: true },
+        },
+      ],
+      { approval: { channels: [channels[0]!, channels[2]!] } },
+    )
     expect(error.message).toBe(
       'middlewares[0].approval.secret: needs a direct approval channel (one the agent never sees), none is configured',
     )
@@ -423,7 +425,12 @@ describe('approval routing checks', () => {
           use: 'ask',
           question: { type: 'text_input', message: 'PIN?' },
           approval: { level: 'out_of_band_code', secret: true },
-          to: 'carol',
+        },
+        {
+          use: 'ask',
+          question: { type: 'text_input', message: 'Name?' },
+          approval: { level: 'client_elicitation' },
+          via: 'elicitation',
         },
       ],
       options,
@@ -431,6 +438,7 @@ describe('approval routing checks', () => {
     expect(rules.summaries.map(s => s.use)).toEqual([
       'approve',
       'approve',
+      'ask',
       'ask',
     ])
   })
@@ -466,5 +474,46 @@ describe('approval routing checks', () => {
     ])('%j fails at %s', (extra, path) => {
       expect(failure([{ use: 'ask', question, ...extra }]).path).toBe(path)
     })
+
+    it('rejects to on a question: elicitation has no approvers', () => {
+      const error = failure([
+        {
+          use: 'ask',
+          question,
+          approval: { level: 'client_elicitation' },
+          to: 'alice',
+        },
+      ])
+      expect(error.message).toBe(
+        'middlewares[0].to: questions can only be answered through elicitation, which has no approvers',
+      )
+    })
+
+    it.each([['homeassistant'], [['elicitation', 'homeassistant']]])(
+      'rejects via %j on a question',
+      via => {
+        const error = failure([
+          {
+            use: 'ask',
+            question,
+            approval: { level: 'client_elicitation' },
+            via,
+          },
+        ])
+        expect(error.message).toBe(
+          'middlewares[0].via: questions can only be answered through elicitation',
+        )
+      },
+    )
+
+    it.each([['out_of_band_code'], ['device_signature']])(
+      'rejects level %s on a non-secret question',
+      level => {
+        const error = failure([{ use: 'ask', question, approval: { level } }])
+        expect(error.message).toBe(
+          'middlewares[0].approval.level: questions can only be answered through elicitation (client_elicitation)',
+        )
+      },
+    )
   })
 })

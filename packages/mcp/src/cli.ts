@@ -232,6 +232,22 @@ function carriers(
   )
 }
 
+/**
+ * Whether some channel can carry `need`: a configured one, or elicitation
+ * (the client's, at `client_elicitation` only) when the route allows it.
+ */
+function carried(
+  need: ApprovalNeed,
+  channels: readonly ApprovalChannelInfo[],
+): boolean {
+  if (carriers(need, channels).length > 0) return true
+  const names = need.route?.channels
+  return (
+    compareAssurance('client_elicitation', need.level) >= 0 &&
+    (names === undefined || names.includes(ELICITATION))
+  )
+}
+
 function approversPaths(channels: readonly ApprovalChannelInfo[]): string {
   return channels
     .map(channel => `approval.channels.${channel.name}.approvers`)
@@ -262,20 +278,20 @@ export function approvalWarnings(
     .map(device => ({ device, needs: needsOf(needOf, device) }))
     .filter(({ needs }) => needs.length > 0)
   if (sensitive.length === 0) return warnings
-  if (channels.length === 0) {
-    // Elicitation can still take `client_elicitation`; nothing takes more.
-    const refused = sensitive.filter(({ needs }) =>
-      needs.some(
-        need => compareAssurance(need.level, 'client_elicitation') > 0,
-      ),
-    ).length
-    if (refused > 0) {
-      warnings.push(
-        `Approval warning: ${refused} sensitive ${plural(refused, 'device', 'devices')}, no approval channel: ${plural(refused, 'its', 'their')} writes will be refused.`,
-      )
-    }
-    return warnings
+  // Some need of these devices no channel can carry, elicitation included.
+  const refused = sensitive.filter(({ needs }) =>
+    needs.some(need => !carried(need, channels)),
+  ).length
+  if (refused > 0) {
+    const its = plural(refused, 'its', 'their')
+    const what = `${refused} sensitive ${plural(refused, 'device', 'devices')}`
+    warnings.push(
+      channels.length === 0
+        ? `Approval warning: ${what}, no approval channel: ${its} writes will be refused.`
+        : `Approval warning: ${what} ${plural(refused, 'needs', 'need')} an approval level no configured channel can carry: ${its} writes will be refused.`,
+    )
   }
+  if (channels.length === 0) return warnings
 
   const unowned: string[] = []
   // Per owner and channel list: the devices whose approvals cannot reach them.
@@ -489,9 +505,6 @@ export async function runCli(
     )
   }
 
-  // Started once the devices are ready: a failed start leaves nothing open.
-  for (const { instance } of created) instance.start?.()
-
   // Best-effort: diagnostics go to stderr, never stdout.
   const closeOrReport = (what: string, close: Promise<void>): Promise<void> =>
     close.catch((error: unknown) => {
@@ -507,26 +520,35 @@ export async function runCli(
     await closing
   }
 
-  const server = createOpenNestServer({
-    client,
-    devices,
-    maxFailedResumes,
-    takeAdjustments: rules.takeAdjustments,
-    approval: {
-      channels: created.map(({ instance }) => instance.channel),
-      inlineWaitMs: section.inlineWaitSeconds * 1000,
-      defaultApprovers: section.defaultApprovers,
-    },
-  })
-  // The host closing stdin closes the transport: release the drivers.
-  server.server.onclose = () => {
-    void shutdown().then(() => options.onClosed?.())
+  try {
+    // Started once the devices are ready: a failed start leaves nothing open.
+    for (const { instance } of created) instance.start?.()
+
+    const server = createOpenNestServer({
+      client,
+      devices,
+      maxFailedResumes,
+      takeAdjustments: rules.takeAdjustments,
+      approval: {
+        channels: created.map(({ instance }) => instance.channel),
+        inlineWaitMs: section.inlineWaitSeconds * 1000,
+        defaultApprovers: section.defaultApprovers,
+      },
+    })
+    // The host closing stdin closes the transport: release the drivers.
+    server.server.onclose = () => {
+      void shutdown().then(() => options.onClosed?.())
+    }
+    const transport = new StdioServerTransport()
+    await server.connect(transport)
+    process.stdin.once('end', () => {
+      void server.close()
+    })
+  } catch (error) {
+    // Nothing opened so far may outlive a failed start.
+    await shutdown()
+    throw error
   }
-  const transport = new StdioServerTransport()
-  await server.connect(transport)
-  process.stdin.once('end', () => {
-    void server.close()
-  })
   return shutdown
 }
 

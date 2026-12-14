@@ -25,6 +25,7 @@ import type {
 import {
   APPROVE_LEVELS,
   approvalNeedFor,
+  checkQuestionRoute,
   checkRoute,
 } from './approval/policy.js'
 import type {
@@ -363,6 +364,7 @@ function readAskApproval(
   }
   const route = readRoute(entry, path)
   if (runtime === undefined) throw new RulesConfigError(aPath, NEEDS_RUNTIME)
+  checkQuestionRoute(path, level, secret === true, route)
   checkRoute(
     {
       path,

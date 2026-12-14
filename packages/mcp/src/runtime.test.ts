@@ -10,7 +10,12 @@ import type {
   SuggestionSummary,
   UserInteraction,
 } from '@opennest/sdk'
-import { createGuardedRuntime, DEFAULT_MAX_FAILED_RESUMES } from './runtime.js'
+import {
+  APPROVAL_REQUEST_WINDOW_MS,
+  createGuardedRuntime,
+  DEFAULT_MAX_FAILED_RESUMES,
+  MAX_APPROVAL_REQUESTS,
+} from './runtime.js'
 import type { InteractionClient } from './runtime.js'
 import type {
   ApprovalRequirement,
@@ -1075,6 +1080,7 @@ describe('approval', () => {
       expiresAt?: number
       supports?: boolean
       checks?: ApprovalCheck[]
+      ticketRequestId?: string
     } = {},
   ) {
     const name = opts.name ?? 'fake'
@@ -1084,7 +1090,7 @@ describe('approval', () => {
     const request = vi.fn(async (req: ApprovalRequest) => {
       if (opts.requestFails === true) throw new Error(ISSUED_CODE)
       const ticket: ApprovalTicket & { code: string } = {
-        requestId: req.requestId,
+        requestId: opts.ticketRequestId ?? req.requestId,
         channel: name,
         method,
         expiresAt: opts.expiresAt ?? EXPIRES_AT,
@@ -2005,6 +2011,58 @@ describe('approval', () => {
     expect(single.fake.cancel).toHaveBeenCalledTimes(1)
   })
 
+  it('treats a ticket for another request like a failed send', async () => {
+    const other = fakeChannel({ name: 'other', ticketRequestId: 'not-mine' })
+    const good = fakeChannel({ name: 'good' })
+    const { runtime } = setup([other.channel, good.channel])
+
+    const result = seen(await runtime.runDsl('$lock.locked = false'))
+
+    expect(other.release).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({
+      status: 'waiting_for_approval',
+      approval: { channel: 'good' },
+    })
+  })
+
+  describe('rate limit on approval requests', () => {
+    const TOO_MANY = {
+      status: 'failed',
+      error: {
+        code: 'approval_unavailable',
+        message:
+          'Too many approval requests: approvals are paused for a few minutes.',
+      },
+    }
+
+    it('sends at most 6 requests in 10 minutes', async () => {
+      let now = NOW
+      const a = fakeChannel()
+      const { runtime, fake } = setup([a.channel], { now: () => now })
+
+      for (let i = 0; i < MAX_APPROVAL_REQUESTS; i++) {
+        const sent = seen(await runtime.runDsl('$lock.locked = false'))
+        expect(sent).toMatchObject({ status: 'waiting_for_approval' })
+        await runtime.cancel()
+        now += 1_000
+      }
+      expect(a.request).toHaveBeenCalledTimes(6)
+      const cancels = fake.cancel.mock.calls.length
+
+      const refused = seen(await runtime.runDsl('$lock.locked = false'))
+      expect(refused).toStrictEqual(TOO_MANY)
+      expect(a.request).toHaveBeenCalledTimes(6)
+      expect(fake.cancel).toHaveBeenCalledTimes(cancels + 1)
+      expect(runtime.getPendingApproval()).toBeNull()
+
+      // The first request leaves the window 10 minutes after it was sent.
+      now = NOW + APPROVAL_REQUEST_WINDOW_MS
+      const again = seen(await runtime.runDsl('$lock.locked = false'))
+      expect(again).toMatchObject({ status: 'waiting_for_approval' })
+      expect(a.request).toHaveBeenCalledTimes(7)
+    })
+  })
+
   it('cancels when an approved resume is refused by the core', async () => {
     const a = fakeChannel({ checks: [{ status: 'approved' }] })
     const { runtime, fake } = setup([a.channel])
@@ -2686,6 +2744,48 @@ describe('approval routing', () => {
     })
     expect(a.request).not.toHaveBeenCalled()
     expect(fake.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('never sends a question to a plugin channel', async () => {
+    const a = peopleChannel('phone', 'out_of_band_code')
+    a.channel.supports = () => true
+    const low: UserInteraction = {
+      ...question,
+      approval: { ...question.approval!, level: 'client_elicitation' },
+    }
+    const { runtime, fake } = setup(low, [a.channel], {
+      defaultApprovers: ['carol'],
+    })
+
+    const refused = await runtime.runDsl('x')
+    expect(refused).toMatchObject({
+      status: 'failed',
+      error: { code: 'approval_unavailable' },
+    })
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+
+    const elicited = await runtime.runDsl('x', { elicitation: true })
+    expect(elicited.status).toBe('needs_elicitation')
+    expect(a.request).not.toHaveBeenCalled()
+  })
+
+  it('counts elicitations against the approval request limit', async () => {
+    const { runtime } = setup(confirmation(), [])
+
+    for (let i = 0; i < 6; i++) {
+      const elicited = await runtime.runDsl('x', { elicitation: true })
+      expect(elicited.status).toBe('needs_elicitation')
+      await runtime.cancel()
+    }
+
+    expect(await runtime.runDsl('x', { elicitation: true })).toStrictEqual({
+      status: 'failed',
+      error: {
+        code: 'approval_unavailable',
+        message:
+          'Too many approval requests: approvals are paused for a few minutes.',
+      },
+    })
   })
 
   it('keeps the order of the channels for equal levels', async () => {

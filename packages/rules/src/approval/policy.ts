@@ -148,3 +148,36 @@ export function checkRoute(
     )
   }
 }
+
+/** The message of every question routing error. */
+const QUESTIONS_ONLY = 'questions can only be answered through elicitation'
+
+/**
+ * A question needs a value, which only elicitation carries: plugin channels
+ * only approve actions. So `to` (elicitation has no approvers) and any `via`
+ * other than `elicitation` are refused, and so is a level elicitation cannot
+ * give, except for a secret question (checked by `checkRoute`).
+ */
+export function checkQuestionRoute(
+  path: string,
+  level: AssuranceLevel,
+  secret: boolean,
+  route: ApprovalRoute | undefined,
+): void {
+  if (route?.approvers !== undefined) {
+    throw new RulesConfigError(
+      `${path}.to`,
+      `${QUESTIONS_ONLY}, which has no approvers`,
+    )
+  }
+  const via = route?.channels
+  if (via !== undefined && (via.length !== 1 || via[0] !== 'elicitation')) {
+    throw new RulesConfigError(`${path}.via`, QUESTIONS_ONLY)
+  }
+  if (!secret && level !== 'client_elicitation') {
+    throw new RulesConfigError(
+      `${path}.approval.level`,
+      `${QUESTIONS_ONLY} (client_elicitation)`,
+    )
+  }
+}

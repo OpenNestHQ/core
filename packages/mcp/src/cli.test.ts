@@ -10,6 +10,7 @@ import {
   runCli,
 } from './cli.js'
 import { createOpenNestServer } from './server.js'
+import { DeviceRegistry } from '@opennest/devices'
 import type { OpenNestClient } from '@opennest/sdk'
 
 const { registryFailure } = vi.hoisted(() => ({
@@ -334,7 +335,10 @@ function entry(name) {
         },
         approvers: settings.approvers ?? [],
         ...(settings.warning ? { warnings: [settings.warning] } : {}),
-        start() { log.push('start ' + name) },
+        start() {
+          log.push('start ' + name)
+          if (settings.startFail) throw new Error(settings.startFail)
+        },
         async close() { log.push('close ' + name) },
       }
     },
@@ -612,6 +616,48 @@ approval:
     expect(lifecycle()).toEqual(['create phone', 'whenReady', 'close phone'])
   })
 
+  it('closes the channels and the devices when a channel fails to start', async () => {
+    const close = vi.spyOn(DeviceRegistry.prototype, 'close')
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: {}
+    pager: { startFail: boom }
+`)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const error = await runCli({ OPENNEST_YAML: path }).catch(e => e)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toBe('boom')
+    expect(lifecycle().filter(event => event.startsWith('close'))).toEqual([
+      'close phone',
+      'close pager',
+    ])
+    expect(close).toHaveBeenCalled()
+  })
+
+  it('closes the channels and the devices when the server fails to connect', async () => {
+    const close = vi.spyOn(DeviceRegistry.prototype, 'close')
+    vi.mocked(createOpenNestServer).mockReturnValueOnce({
+      server: {},
+      connect: async () => {
+        throw new Error('no transport')
+      },
+      close: async () => {},
+    } as unknown as ReturnType<typeof createOpenNestServer>)
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: {}
+`)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const error = await runCli({ OPENNEST_YAML: path }).catch(e => e)
+
+    expect(error.message).toBe('no transport')
+    expect(lifecycle()).toContain('close phone')
+    expect(close).toHaveBeenCalled()
+  })
+
   it('closes the channels even when the devices fail to close', async () => {
     const path = withChannels(`${DEVICES}approval:
   channels:
@@ -809,6 +855,25 @@ ${LOCKS.replace('middlewares:\n', '')}approval:
     it('warns when covered devices need more than elicitation and no channel is configured', async () => {
       expect(await warningsOf(inventory(`${DEVICES}${LOCKS}`))).toEqual([
         'Approval warning: 2 sensitive devices, no approval channel: their writes will be refused.',
+      ])
+    })
+
+    it('warns about devices whose level no configured channel can carry', async () => {
+      const lines = await warningsOf(
+        withChannels(`${DEVICES}middlewares:
+  - use: approve
+    when: device.type == lock
+    level: device_signature
+  - use: approve
+    when: device.type == door
+    level: out_of_band_code
+approval:
+  channels:
+    phone: { approvers: [alice, bob] }
+`),
+      )
+      expect(lines).toEqual([
+        'Approval warning: 1 sensitive device needs an approval level no configured channel can carry: its writes will be refused.',
       ])
     })
 

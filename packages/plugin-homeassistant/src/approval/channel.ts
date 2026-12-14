@@ -283,12 +283,14 @@ interface Notification {
 
 /**
  * The notify services of the request's approvers. Names without a service are
- * skipped; two approvers sharing a service get one notification.
+ * skipped; two approvers sharing a service get one notification. A question
+ * has none: its answer is a value, which a code or a button cannot carry.
  */
 function targetsOf(
   services: HomeAssistantApprovalConfig['approvers'],
-  { approvers = [] }: ApprovalRequest,
+  { approvers = [], requirement }: ApprovalRequest,
 ): string[] {
+  if (requirement.subject.kind !== 'actions') return []
   const targets = approvers.flatMap(name => {
     // Own keys only: an approver called "constructor" has no inherited service.
     const service = Object.hasOwn(services, name) ? services[name] : undefined
