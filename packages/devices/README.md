@@ -265,9 +265,13 @@ export default plugin
 
 A plugin may also provide human approval channels with `approvalChannels:
 [{ name, create({ config, inventory }), configSchema? }]`; `create` returns an
-`ApprovalChannelInstance`. `registry.getApprovalChannelFactories()` lists them
-by name; two providers of one name, or the reserved name `elicitation`, throw a
-`PluginLoadError`.
+`ApprovalChannelInstance`: `{ channel, approvers, warnings?, start?, close? }`,
+where `channel` is a `HumanApprovalChannel` (types in `@opennest/lang-core`),
+`approvers` are the names of the people it can reach (used for startup checks)
+and `create` throws on an invalid `config` (`approval.channels.<name>`).
+`registry.getApprovalChannelFactories()` lists the factories by name; two
+providers of one name, or the reserved name `elicitation`, throw a
+`PluginLoadError`. `apiVersion` stays `1`: `approvalChannels` is optional.
 
 Each driver entry may declare a `configSchema` (JSON Schema of
 `drivers.<name>`), returned by `getDriverSchemas()` and never enforced. An

@@ -287,6 +287,8 @@ interface ApprovalRequirement {
   level: AssuranceLevel
   secret?: boolean
   subject: ApprovalSubject
+  route?: { channels?: string[]; approvers?: string[] } // where to ask
+  rule?: string // the rule that decided the level, e.g. 'rule:locks'
 }
 ```
 
@@ -306,6 +308,7 @@ const approveLocks = createApprovalMiddleware({
       ? 'out_of_band_code'
       : false,
   message: actions => `Approve ${actions.length} action(s)?`, // optional
+  name: 'approval', // optional middleware name, shown in traces
 })
 
 const result = await executeCommand(
@@ -315,11 +318,11 @@ const result = await executeCommand(
 // result.interaction: { type: 'confirmation', message, approval: { level, subject } }
 ```
 
-`requireApproval(action)` returns the level an action needs, or `false`. It is called several times for the same action, so keep it free of side effects.
+`requireApproval(action)` returns the level an action needs, an `ApprovalNeed` (`{ level, route?, rule? }`), or `false`. It is called several times for the same action, so keep it free of side effects. `route` (`{ channels?, approvers? }`) says where to ask (channel names, people) and is copied to `interaction.approval.route`; `rule` names the rule that decided the level.
 
-- **One approval per statement batch**: the first sensitive action pauses with a single `confirmation` covering every sensitive action of the statement (for example all the targets of an `@all` variable), at the strongest of their levels. `{ confirmed: false }` stops the program with an error before any action of the statement is sent; earlier statements stay executed.
+- **One approval per statement batch and route**: the first sensitive action pauses with a single `confirmation` covering every sensitive action of the statement that shares its route (for example all the targets of an `@all` variable), at the strongest of their levels. Actions with another route (an empty route and no route are the same; lists compare as sets) are asked separately. `{ confirmed: false }` stops the program with an error before any action of the statement is sent; earlier statements stay executed.
 - **Scope of a decision**: it is reused only within the same program run, under the same top-level statement, for the same actions with the same values and levels. A different value or level asks again. Identical statements in the body of one `@if` share the decision.
-- **Order**: put it last in the chain. A later middleware could replace an action after it was approved. An earlier one that replaces or expands actions causes extra approvals, and the subject can then list planned actions that will not run.
+- **Order**: put it last in the chain. A later middleware could replace an action after it was approved. An action rewritten by an earlier middleware replaces its planned entry in the subject (same device, operation and property or method), so the user approves the value that will be written; but the other actions of the batch keep their planned values until they are rewritten in turn, which asks again for them (the answer is bound to the values). An earlier middleware that expands actions also causes extra approvals, and the subject can then list planned actions that will not run.
 - Resuming replays the whole top-level statement, so in an `@if` body, writes already sent before the pause are sent again.
 
 ### `ask()` with `approval`
@@ -335,7 +338,7 @@ const code = ask(ctx, {
 
 `approval` takes `level` and an optional `secret`. The interaction then carries the requirement, with a `question` subject. Answers are replayed like other `ask()` answers, but only to a question of the same level.
 
-`secret: true` marks a value (such as a PIN) that must not pass through the caller: an invalid answer's error message never repeats the received value. The flag does nothing else in the VM; protecting the answer is up to the host (`@opennest/mcp` currently refuses every secret question).
+`secret: true` marks a value (such as a PIN) that must not pass through the caller: an invalid answer's error message never repeats the received value. The flag does nothing else in the VM; protecting the answer is up to the host (`@opennest/mcp` currently refuses every secret question at run time).
 
 ## Pre-execution validation
 

@@ -17,9 +17,9 @@ No root `src/` — all code lives in `packages/`. Monorepo managed with **pnpm w
 | `packages/vm` | `@opennest/vm` | interpreter: `executeCommand()`, resolution, middleware, interactions, validation, tracing, verification; also `@opennest/vm/effect` | `lang-core`, `devices` (+ `effect`) |
 | `packages/vm-opentelemetry` | `@opennest/vm-opentelemetry` | OpenTelemetry trace sink for the VM `ExecutionTrace` | `@opentelemetry/api` (peer: `vm`, types only) |
 | `packages/sdk` | `@opennest/sdk` | Deterministic execution facade (`OpenNestClient`) over parser + devices + VM | `lang-core`, `devices`, `vm` |
-| `packages/rules` | `@opennest/rules` | Operator rules: the `middlewares:` section of the inventory, the rule language of its `when:` conditions, the catalog (`block`, `clamp`, `set`, `confirm`, `ask`), producing a standard `Middleware[]` | `vm`, `lang-core` |
-| `packages/mcp` | `@opennest/mcp` | Stdio MCP server exposing the runtime (HomeDSL execution, interactions, suggestions, human approval, session) to AI agents | `sdk`, `vm`, `devices`, `rules`, `plugin-homeassistant` |
-| `packages/plugin-homeassistant` | `@opennest/plugin-homeassistant` | Home Assistant driver (REST + websocket), shipped as a plugin | peer: `devices`, `lang-core` (types only) (+ `effect`) |
+| `packages/rules` | `@opennest/rules` | Operator rules: the `middlewares:` section of the inventory, the rule language of its `when:` conditions, the catalog (`block`, `clamp`, `set`, `confirm`, `ask`, `approve`), the `approval:` section, producing a standard `Middleware[]` | `vm`, `lang-core` |
+| `packages/mcp` | `@opennest/mcp` | Stdio MCP server exposing the runtime (HomeDSL execution, interactions, suggestions, human approval, session) to AI agents | `sdk`, `vm`, `devices`, `rules` |
+| `packages/plugin-homeassistant` | `@opennest/plugin-homeassistant` | Home Assistant driver (REST + websocket) and approval channel, shipped as a plugin | peer: `devices`, `lang-core` (types only) (+ `effect`) |
 | `examples/playground` | `@opennest/playground` | Interactive TUI/REPL demo with 14 mock devices | `sdk` |
 
 Cross-package runtime and peer deps use `"workspace:^"` in package.json (devDependencies may use `"workspace:*"`), resolved by pnpm and published as `^x.y.z`.
@@ -155,7 +155,6 @@ Key flags:
 - **Parser**: `parseHomeDSL(source: string) → ParseResult` in `packages/lang-core/src/parser/parser.ts`.
 - **Prompt**: `new OpenNestPrompt(devices, rooms, owners?, tags?).prompt(options?)` in `packages/lang-core/src/prompt/generator.ts` (defaults: `DEFAULT_DEVICES`, `DEFAULT_ROOMS`, `DEFAULT_OWNERS`, `DEFAULT_TAGS`). `OpenNestClient.buildPrompt()` wraps it.
 - **Registry**: `DeviceRegistry.load(path: string, options?: { plugins }) → Promise<DeviceRegistry>` (async: reads the inventory from a YAML **file path** and imports its `plugins:` entries) in `packages/devices/src/registry.ts`. `new DeviceRegistry(inventory, options?)` is the synchronous form (built-in `mock` + `options.plugins`, ignores `inventory.plugins`). See "Plugins".
-- **HA websocket client**: `@opennest/plugin-homeassistant` also exports `HAWebSocketClient`, `toHaWsUrl` and the `HAIncomingMessage` type (used by the MCP approval channel).
 - **AST Builders**: `buildProgram()`, `buildAction()`, `buildAssignment()`, `buildQuery()`, `buildIncrement()`, `buildRoomSelector()`, `buildOwnerSelector()`, `buildTagSelector()` in `packages/lang-core/src/ast/builders.ts`.
 - **SDK**: `OpenNestClient` in `packages/sdk/src/client.ts` — high-level facade (`parse`/`execute`/`runDsl`/`resume`/`cancel`/`getSession`) + `buildPrompt` + `analyze`. See `packages/sdk/README.md` for the full surface.
 
@@ -205,7 +204,7 @@ Effect v4 (`effect@~4.1.5`) is an **internal** implementation detail of `vm` and
 
 ### Plugins
 
-Drivers other than the built-in `mock` come from plugins (`packages/devices/src/plugins/`). A plugin is the **default export** of a module, shaped as `OpenNestPlugin`: `{ apiVersion, name, drivers?: [{ name, create(), configSchema? }] }`. It is checked by shape, not `instanceof`; unknown top-level keys, an `apiVersion` other than `PLUGIN_API_VERSION` (`1`) and two sources providing the same driver name are rejected with `PluginLoadError`.
+Drivers other than the built-in `mock` come from plugins (`packages/devices/src/plugins/`). A plugin is the **default export** of a module, shaped as `OpenNestPlugin`: `{ apiVersion, name, drivers?: [{ name, create(), configSchema? }], approvalChannels?: [{ name, create({ config, inventory }), configSchema? }] }`. It is checked by shape, not `instanceof`; unknown top-level keys, an `apiVersion` other than `PLUGIN_API_VERSION` (`1`) and two sources providing the same driver name are rejected with `PluginLoadError`.
 
 - **From the YAML**: `plugins:` lists paths or package names. `DeviceRegistry.load` imports them, so the inventory is equivalent to code. Paths (`./`, `../`, `/`) are relative to the YAML file and take no version range.
 - **Versions**: a package-name entry may be `name@range` (npm ranges, `semver`; split in `plugins/spec.ts`). Names (npm rules) and ranges are all checked before anything is imported.
@@ -214,7 +213,8 @@ Drivers other than the built-in `mock` come from plugins (`packages/devices/src/
 - **Trust rule** (`plugins/trust.ts`; POSIX only, package-name candidates only): a copy is skipped when one of these is writable by others (`mode & 0o002`), owned by a uid other than the current one and `0`, or cannot be stat-ed (fail closed): its `node_modules` directory, scope directory, package directory, `package.json` (before it is read), every directory from the realpath of the package down to the entry, and the entry file. Not applied when `process.getuid` is undefined. So a plugin on a volume owned by another uid is refused: pass it in code. Limits: only the entry is checked, not the plugin's module graph nor its own dependencies; parents of `node_modules` are not checked, so a non-sticky world-writable parent leaves a short time-of-check/time-of-use window.
 - **From code**: `options.plugins` of `new DeviceRegistry(...)`, `DeviceRegistry.load(...)` and `OpenNestClient.fromYaml(...)`. A code plugin wins over a YAML package-name entry naming it, which is then not imported (name compared without the range, no version check).
 - **Provenance**: `registry.getPluginProvenance()` returns `PluginProvenance[]` (`{ name, source: 'code' | 'inventory', entry?, file?, version?, skipped }`). `@opennest/devices` writes nothing to stdout/stderr; only the MCP CLI prints the inventory plugins, on **stderr** (stdout is the MCP protocol): `OpenNest plugin <name>[ <version>] loaded from <file>`, then one `  skipped <dir>: <reason>` line per skipped copy.
-- **`configSchema`**: the JSON Schema of `drivers.<name>`. Descriptive only, never enforced by the core; `DeviceRegistry.getDriverSchemas()` exposes the schemas of every available driver that declares one.
+- **Approval channels**: `approvalChannels` (optional; `apiVersion` stays `1`) lets a plugin provide channels for human approval. An entry's `name` is the key under `approval.channels` (`elicitation` is reserved for the MCP client's own dialog). `create` validates its config (throws on error) and returns an `ApprovalChannelInstance` (`{ channel: HumanApprovalChannel, approvers: string[], warnings?, start?, close? }`). `DeviceRegistry#getApprovalChannelFactories()` returns the factories by name; duplicate names are `PluginLoadError`s. The channel types live in `@opennest/lang-core` (`approval.ts`), so a plugin only peer-depends on `devices` and `lang-core`.
+- **`configSchema`**: the JSON Schema of `drivers.<name>` (or `approval.channels.<name>`). Descriptive only, never enforced by the core; `DeviceRegistry.getDriverSchemas()` exposes the schemas of every available driver that declares one.
 
 ### State verification
 
@@ -302,13 +302,17 @@ Return-based alternatives to throwing (`packages/vm/src/middleware/outcomes.ts`)
 
 Some interactions must be answered by the user, never by the agent driving the runtime. **The VM marks, the MCP server enforces.** User docs: [`packages/vm/README.md`](packages/vm/README.md#human-approval) and [`packages/mcp/README.md`](packages/mcp/README.md#approval).
 
-- **Mark (VM)**: `confirmation`, `text_input`, `number_input` and `choice` interactions may carry `approval: ApprovalRequirement` (`{ level, secret?, subject }`). Levels, weakest to strongest: `client_elicitation`, `out_of_band_code`, `device_signature`. The subject is built from planned actions or the question. Sources: `createApprovalMiddleware` (one approval per statement batch; decisions scoped to the program run, keyed by statement, actions, values and levels) and `ask()` with `approval`. `suggest()` rejects `approval`. The VM itself accepts any matching `UserResponse`.
-- **Enforce (MCP)**: `runtime.ts` never projects an interaction with `approval` to the agent and resumes it only from a human channel. Channels (`HumanApprovalChannel`) are tried strongest first, skipping weaker ones: Home Assistant notifications (`out_of_band_code`, code or actionable mode), then MCP elicitation (`client_elicitation` only; it trusts the client). The agent sees `waiting_for_approval` and can only relay a code or ask for a check (`respond { type: 'approval' }`).
-- **Fail-closed**: no path resolves an approval from an agent-supplied `confirmed` value; with no usable channel, or after a denial or expiry, the program does not go on. Codes and secrets never appear in a `ToolResult`, `get_session`, errors or logs. Secret questions are always refused (no channel can collect them yet).
-- **Policy**: the `approval` inventory section (`approval/policy.ts`), loaded by the CLI, which installs the middleware (`createOpenNestServer` does not). Defaults apply even without the section: `lock`, `door`, `garage_door`, `alarm`, `alarm_panel` need `out_of_band_code`, except reads and the `lock` / `close` / `arm*` actions. First matching rule wins; a rule without `level` never lowers a default; an explicit level (including `none`) wins.
+- **Mark (VM)**: `confirmation`, `text_input`, `number_input` and `choice` interactions may carry `approval: ApprovalRequirement` (`{ level, secret?, subject, route?, rule? }`; types in `@opennest/lang-core`). Levels, weakest to strongest: `client_elicitation`, `out_of_band_code`, `device_signature`. Sources: `createApprovalMiddleware` (one approval per statement batch and route; `requireApproval` returns a level, an `ApprovalNeed` or `false`; decisions scoped to the program run, keyed by statement, route, actions, values and levels; a rewritten current action replaces its planned entry) and `ask()` with `approval`. `suggest()` rejects `approval`. The VM itself accepts any matching `UserResponse`.
+- **Policy (rules)**: **no approval by default.** Only `use: approve` entries of `middlewares:` (required `level`, optional `via` / `to`) and `ask` with `approval` require one. All `approve` entries compile into one middleware named `rule:approval`, after every other rule; the level is that of the first matching entry (`none` exempts). The `approval:` section (`inlineWaitSeconds`, `defaultApprovers`, `channels`) is parsed by `@opennest/rules` (`parseApprovalSection`); `parseRules` needs the `approval: { channels }` option, otherwise approve entries are a startup error. See "Operator rules".
+- **Enforce (MCP)**: `runtime.ts` never projects an interaction with `approval` to the agent and resumes it only from a human channel. Approvers are resolved by the runtime (`approval/approvers.ts`: the rule's `to`, else device owners per action (common ones for a batch), else `defaultApprovers` for unowned devices). Channels (`HumanApprovalChannel`, with `level` and `answerPath: 'direct' | 'relayed'`) come from plugins' `approvalChannels` plus the built-in `elicitation` (`approval/elicitation.ts`, `client_elicitation`, `relayed`, no approvers, last). A channel is chosen strongest level first, YAML order on ties, filtered by the rule's `via` and by `supports()`; one channel per request, no fan-out. The agent sees `waiting_for_approval` and can only relay a code or ask for a check (`respond { type: 'approval' }`).
+- **Answer path**: only secrets need a `direct` channel (startup check); secret questions are still refused at run time (`approval_unavailable`).
+- **Fail-closed**: no path resolves an approval from an agent-supplied `confirmed` value; with no usable channel, or after a denial or expiry, the program does not go on. Codes, secrets and notify services never appear in a `ToolResult`, `get_session`, errors, traces or stderr.
+- **Startup (MCP CLI)**: one stderr line per channel (`OpenNest approval channel <name> (<level>, <answerPath>) from <plugin>`), channel warnings, and a notice per device of type `lock`, `door`, `garage_door`, `alarm` or `alarm_panel` that no approve rule covers (`OpenNest notice: <id> (<type>) has no approve rule: ...`; information only). `createOpenNestServer` does not install the policy; the CLI does.
+- **Known limitations**: a rewrite inside a multi-action batch asks a second approval for the other actions; secret questions still block; elicitation is `relayed`.
+
 ### Operator rules
 
-`@opennest/rules` turns the inventory's `middlewares:` section into a standard `Middleware[]` (`parseRules(section, { timezone, now, env })` → `Rules { middleware, summaries, takeAdjustments(programId) }`). The application ships the code (fixed catalog: `block`, `clamp`, `set`, `confirm`, `ask`); the YAML only chooses and configures it, so no third-party code is loaded. `when:` conditions use a small rule language (`condition/`: lexer, parser, static check, evaluator) that never evaluates code and builds no regular expression from YAML. Everything is validated at startup (`RulesConfigError` with a path such as `middlewares[2].config.max`, and the column for expressions). Rules run in YAML order, before any middleware the application adds itself. A rule is named `rule:<id>` or `rule:<index>:<use>`. `{ env: NAME }` secrets are read at startup (missing or empty = startup error) and never logged. Rewrites are recorded in an `AdjustmentLog` keyed by `programId`; the MCP runtime reports them as `adjustments` on completed and failed results, only for values actually written. The package writes nothing to stdout/stderr (the MCP CLI prints one stderr line per rule). `DeviceRegistry#getInventory()` gives applications their own YAML sections. Details: [`packages/rules/README.md`](packages/rules/README.md).
+`@opennest/rules` turns the inventory's `middlewares:` section into a standard `Middleware[]` (`parseRules(section, { timezone, now, env })` → `Rules { middleware, summaries, takeAdjustments(programId) }`). The application ships the code (fixed catalog: `block`, `clamp`, `set`, `confirm`, `ask`, `approve`); the YAML only chooses and configures it, so no third-party code is loaded. `when:` conditions use a small rule language (`condition/`: lexer, parser, static check, evaluator) that never evaluates code and builds no regular expression from YAML. Everything is validated at startup (`RulesConfigError` with a path such as `middlewares[2].config.max`, and the column for expressions). Rules run in YAML order, before any middleware the application adds itself. `use: approve` entries compile into one approval middleware, `rule:approval`, placed after all other rules (see "Approvals"). A rule is named `rule:<id>` or `rule:<index>:<use>`. `{ env: NAME }` secrets are read at startup (missing or empty = startup error) and never logged. Rewrites are recorded in an `AdjustmentLog` keyed by `programId`; the MCP runtime reports them as `adjustments` on completed and failed results, only for values actually written. The package writes nothing to stdout/stderr (the MCP CLI prints one stderr line per rule). `DeviceRegistry#getInventory()` gives applications their own YAML sections. Details: [`packages/rules/README.md`](packages/rules/README.md).
 
 ### Pre-execution validation
 
@@ -406,6 +410,7 @@ packages/
   lang-core/
     src/
       index.ts           # Re-exports everything
+      approval.ts        # Approval types shared by vm, devices, mcp and plugins: levels, requirement, subject, HumanApprovalChannel
       ast/
         types.ts         # Program, Statement, Expr, Value, etc.
         builders.ts      # buildProgram(), buildAction(), buildAssignment(), etc.
@@ -439,7 +444,7 @@ packages/
         device-selection.ts # deviceSelectionHandler
         confirmation.ts  # confirmationHandler
         action-parameter.ts # actionParameterHandler (missing required action parameters)
-        approval.ts      # Assurance levels, ApprovalRequirement/ApprovalSubject, toSubjectAction()
+        approval.ts      # compareAssurance(), strongestLevel(), route helpers, toSubjectAction()
         ask.ts           # createAsk() / AskStore — middleware questions (text_input, number_input, choice)
         input-answer.ts  # checkInputAnswer() — validates ask() answers
         input-handlers.ts # Handlers for text_input / number_input / choice
@@ -494,6 +499,7 @@ packages/
       adjustments.ts     # AdjustmentLog — rewrites by programId, bounded
       values.ts          # Literal conversions, signed deltas
       condition/         # lexer, parser, check (static types), evaluate, facts
+      approval/          # `approve` entries (policy.ts: levels, routes) and the `approval:` section (section.ts)
       catalog/           # block, clamp, set, confirm, ask (+ outcome.ts shared helpers)
   mcp/
     src/
@@ -503,13 +509,10 @@ packages/
       tools.ts           # run_dsl / respond / answer_suggestion / cancel / get_session handlers
       runtime.ts         # createGuardedRuntime() — pending guard, retry budget, executed scoping, approvals
       approval/
-        policy.ts        # `approval` inventory section: parseApprovalConfig(), levelFor()
-        channel.ts       # HumanApprovalChannel interface, request/ticket/check types
+        approvers.ts     # resolveApprovers() — who may approve a request (`to`, owners, defaultApprovers)
+        channel.ts       # Re-exports the channel types (defined in lang-core)
         render.ts        # renderSubject() — the text shown to the person who approves
-        codes.ts         # CodeBook — hashed one-time 6-digit codes
-        homeassistant.ts # Home Assistant channel (code and actionable modes), action source
-        push.ts          # PushBook — requests waiting for an Approve/Deny tap
-        elicitation.ts   # MCP elicitation forms and answers
+        elicitation.ts   # elicitation channel: MCP forms and answers
       result.ts          # ToolResult envelope, InteractionPrompt projection, deviceFailures
       session.ts         # toSessionSummary() — sanitized session projection
       schemas.ts         # zod input schemas for the tools
@@ -518,6 +521,11 @@ packages/
     src/
       index.ts           # Default export: the plugin (+ HADriver and binding types)
       config-schema.ts   # HA_CONFIG_SCHEMA — JSON Schema of `drivers.homeassistant`
+      approval/
+        channel.ts       # Home Assistant approval channel (code and actionable modes)
+        config.ts        # `approval.channels.homeassistant` validation, HA_APPROVAL_CONFIG_SCHEMA
+        codes.ts         # CodeBook — hashed one-time 6-digit codes
+        push.ts          # PushBook — requests waiting for an Approve/Deny tap
       homeassistant.ts   # HADriver (REST API via fetch + websocket)
       ha/
         ws-core.ts       # Effect HA websocket client (connection loop, commands, subscriptions)

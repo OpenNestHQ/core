@@ -116,7 +116,25 @@ OpenNest plugin <name> <version> loaded from <file>
 
 An agent can answer `respond` on its own, so a question asked there is no protection for a sensitive action. Actions that need approval are therefore answered by the **user**, through a channel the agent does not control: a Home Assistant notification, or the MCP client's own elicitation dialog. If no channel can reach the user, the program is cancelled. Nothing ever falls back to the agent. This is a proof of concept: it has not been tried against a real Home Assistant instance.
 
-**No approval is required by default.** Only `use: approve` entries of the inventory's `middlewares:` section (and `ask` entries carrying `approval`) require one; see the [`@opennest/rules` README](../rules/README.md). They run after the other rules, in one `rule:approval` step.
+**No approval is required by default.** Only `use: approve` entries of the inventory's `middlewares:` section (and `ask` entries carrying `approval`) require one; see the [`@opennest/rules` README](../rules/README.md#human-approval). They run after the other rules, in one `rule:approval` step, so the user approves the values that will actually be written. Reads never need approval. Devices of commonly sensitive types that no rule covers are reported at startup (see above).
+
+A starter set, to adapt to your inventory:
+
+```yaml
+middlewares:
+  - id: locks
+    use: approve
+    when: device.type == lock and method in [unlock, open]
+    level: out_of_band_code
+  - id: garage
+    use: approve
+    when: device.type == garage_door and method == open
+    level: out_of_band_code
+  - id: alarm
+    use: approve
+    when: device.type == alarm_panel and method == disarm
+    level: out_of_band_code
+```
 
 ### The `approval` section
 
@@ -142,15 +160,17 @@ approval:
         alice: notify.mobile_app_alice
 ```
 
-Each key under `approval.channels` must be provided by a loaded plugin (otherwise startup fails and names the loaded plugins); the plugin checks its own settings. `elicitation` is reserved for the MCP client's own dialog and takes no settings.
+Each key under `approval.channels` must be provided by a loaded plugin (otherwise startup fails and names the loaded plugins); the plugin checks its own settings. `elicitation` is reserved for the MCP client's own dialog and takes no settings. Rules choose a channel with `via` and the people with `to`; startup fails, naming the path, when `via` names an unconfigured or too weak channel, or when a `to` name has no channel able to reach it.
 
 ### Channels
 
 **Who approves**: the `to` of the rule when it sets one; otherwise, per action, the device `owners`, or `defaultApprovers` for a device without owners (an owned device never falls back to them). For a batch, only the approvers common to every action. A question uses `to`, else `defaultApprovers`.
 
-**Which channel**: those at or above the required level (and named by the rule's `via`, when set) that can reach one of the approvers, from the strongest down; equal levels keep their order in `approval.channels`. If a request cannot be sent, the next one is tried. MCP elicitation comes last, if the level is `client_elicitation`, the rule's `via` allows `elicitation` and the client supports it. If none is left, the program is cancelled (`approval_unavailable`).
+**Which channel**: those at or above the required level (and named by the rule's `via`, when set) that can reach one of the approvers, from the strongest down; equal levels keep their order in `approval.channels`, so that order matters. **One channel per request**: if a request cannot be sent, the next one is tried, but once sent it is never repeated on another channel (no fan-out); an unanswered one expires. When `to` lists several approvers, the request goes to all of them and the first answer decides. MCP elicitation comes last, if the level is `client_elicitation`, the rule's `via` allows `elicitation` and the client supports it. If none is left, the program is cancelled (`approval_unavailable`).
 
 Questions that require approval (`ask` with `approval`) can only be answered through elicitation, so those above `client_elicitation` are refused. **Secret questions are always refused** in this proof of concept.
+
+**Answer path.** Each configured channel declares who sees the answer: `direct` (the answer reaches the server without passing through the agent or the MCP client, e.g. Home Assistant `mode: actionable` buttons) or `relayed` (the answer is typed to the agent, which forwards it: Home Assistant `mode: code`, and MCP elicitation, which goes through the client). Plain approvals accept both: a code is bound to the request, single use and short-lived, so seeing it only lets the agent approve what the user was just shown. Only secrets (`ask` with `approval: { secret: true }`) need a `direct` channel; without one, startup fails with the rule's path. At run time secret questions are still refused (`approval_unavailable`), as nothing yet keeps a secret away from the session and results.
 
 ### Home Assistant channel
 
@@ -217,6 +237,10 @@ The `opennest-mcp` command serves the 2025-era protocol (`elicitation/create`): 
 `createOpenNestServer` does **not** install the guard: the CLI does, from the rules. An embedder must add `createApprovalMiddleware` (re-exported by `@opennest/sdk`) to its client, with its own policy, or use `parseRules` from `@opennest/rules` with its `approval` option, or there is no policy-based action approval (`ask()` questions with `approval` still require it). Channels are passed as `approval: { channels, inlineWaitMs, defaultApprovers }`, where each channel implements `HumanApprovalChannel`; equal levels keep the order of `channels`. With no channel, elicitation is the only way to approve.
 
 ### Known limitations
+
+- When an earlier rule (`clamp`, `set`, `ask`) rewrites a sensitive action of a multi-action batch (an `@all` target list), the user approves the rewritten action, but the other actions keep their planned values in the prompt: once they are rewritten in turn, a second approval is asked for them. Approved values are never replaced by others.
+- Secret questions are refused at run time, even with a `direct` channel configured.
+- Elicitation is `relayed` and trusts the MCP client: it is only used for `client_elicitation`.
 
 - The Home Assistant driver (`@opennest/plugin-homeassistant`) rejects action arguments named after an HA target key (`entity_id`, `device_id`, `area_id`, `floor_id`, `label_id`) or named `target`, and always applies the configured `target` last, so an argument cannot redirect a service call to another entity. When an action declares `parameters`, undeclared arguments are rejected. An action **without** declared `parameters` still passes its other arguments to the service as data (they can override the configured `data`), so the service itself decides what they do: declare `parameters` on generic service actions, or do not expose services whose data can reach other entities.
 

@@ -460,6 +460,8 @@ approval:
 Unknown keys are rejected; errors name the faulty path (for example
 `approval.channels.homeassistant.approvers.alice`), never its value.
 
+The answer path depends on the mode: `actionable` is `direct` (the tap reaches the server through Home Assistant, never through the agent or the MCP client), `code` is `relayed` (the person gives the code to the agent). Only secret questions need `direct`. The notifications are for the approvers the rules chose (`to` of the rule, else the device owners, else `defaultApprovers`), see the [`@opennest/mcp` README](../mcp/README.md#approval).
+
 The channel notifies the approvers the runtime chose for the request; names
 without an entry in `approvers` are skipped, and a request with none left
 cannot use the channel. When several approvers are notified, one accepted
