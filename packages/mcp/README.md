@@ -48,7 +48,7 @@ Typical MCP client entry:
 
 The inventory is loaded once at startup. If it is missing, unreadable or invalid (including its [`approval`](#approval) section), or if one of its plugins cannot be loaded, the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr. A YAML syntax error is reported by reason, line and column only, without quoting the file.
 
-At startup the server also prints on stderr (and still starts) one line per approval channel (`OpenNest approval channel <name> (<level>, <answerPath>) from <plugin>`) and these warnings: once per owner of a device some `approve` rule covers who has no entry in the `approvers` of the channels able to carry it (`approval.channels.<name>.approvers`), once for covered devices without owners when `approval.defaultApprovers` is not set, once per name in `defaultApprovers` that no channel reaches, and once when covered devices need more than `client_elicitation` but no approval channel is configured (`N sensitive devices, no approval channel: their writes will be refused`). It also prints a notice for each device of type `lock`, `door`, `garage_door`, `alarm` or `alarm_panel` that no `approve` rule covers (`OpenNest notice: <id> (<type>) has no approve rule: the agent can operate it with its own confirmation.`). Warnings and notices name approvers, owners and device ids, never a token or a notify service.
+At startup the server also prints on stderr (and still starts) one line per approval channel (`OpenNest approval channel <name> (<level>, <answerPath>) from <plugin>`) and these warnings: once per owner of a device some `approve` rule covers who has no entry in the `approvers` of the channels able to carry it (`approval.channels.<name>.approvers`), once for covered devices without owners when `approval.defaultApprovers` is not set, once per name in `defaultApprovers` that no channel reaches, once when covered devices need more than `client_elicitation` but no approval channel is configured (`N sensitive devices, no approval channel: their writes will be refused`), and once when channels are configured but none can carry the level (or `via`) of some covered devices (`N sensitive devices need an approval level no configured channel can carry: their writes will be refused`). It also prints a notice for each device of type `lock`, `door`, `garage_door`, `alarm` or `alarm_panel` that no `approve` rule covers (`OpenNest notice: <id> (<type>) has no approve rule: the agent can operate it with its own confirmation.`). Warnings and notices name approvers, owners and device ids, never a token or a notify service.
 
 ## Home Assistant
 
@@ -151,7 +151,7 @@ drivers:
 
 approval:
   inlineWaitSeconds: 20 # push approvals only, capped at 60
-  defaultApprovers: [alice] # for devices without owners and questions without `to`
+  defaultApprovers: [alice] # for devices without owners
   channels:
     homeassistant: # provided by the plugin that declares it
       mode: code # or actionable
@@ -164,19 +164,19 @@ Each key under `approval.channels` must be provided by a loaded plugin (otherwis
 
 ### Channels
 
-**Who approves**: the `to` of the rule when it sets one; otherwise, per action, the device `owners`, or `defaultApprovers` for a device without owners (an owned device never falls back to them). For a batch, only the approvers common to every action. A question uses `to`, else `defaultApprovers`.
+**Who approves**: the `to` of the rule when it sets one; otherwise, per action, the device `owners`, or `defaultApprovers` for a device without owners (an owned device never falls back to them). For a batch, only the approvers common to every action.
 
 **Which channel**: those at or above the required level (and named by the rule's `via`, when set) that can reach one of the approvers, from the strongest down; equal levels keep their order in `approval.channels`, so that order matters. **One channel per request**: if a request cannot be sent, the next one is tried, but once sent it is never repeated on another channel (no fan-out); an unanswered one expires. When `to` lists several approvers, the request goes to all of them and the first answer decides. MCP elicitation comes last, if the level is `client_elicitation`, the rule's `via` allows `elicitation` and the client supports it. If none is left, the program is cancelled (`approval_unavailable`).
 
-Questions that require approval (`ask` with `approval`) can only be answered through elicitation, so those above `client_elicitation` are refused. **Secret questions are always refused** in this proof of concept.
+Questions that require approval (`ask` with `approval`) are never sent to a configured channel: a channel can only approve or deny an action, while a question needs a value, which only elicitation carries. They are asked through elicitation when the client supports it, and otherwise refused (`approval_unavailable`). Startup refuses, with the rule's path, `to` or a `via` other than `elicitation` on such a question, and a level above `client_elicitation` (except for secret questions). **Secret questions are always refused** in this proof of concept.
 
 **Answer path.** Each configured channel declares who sees the answer: `direct` (the answer reaches the server without passing through the agent or the MCP client, e.g. Home Assistant `mode: actionable` buttons) or `relayed` (the answer is typed to the agent, which forwards it: Home Assistant `mode: code`, and MCP elicitation, which goes through the client). Plain approvals accept both: a code is bound to the request, single use and short-lived, so seeing it only lets the agent approve what the user was just shown. Only secrets (`ask` with `approval: { secret: true }`) need a `direct` channel; without one, startup fails with the rule's path. At run time secret questions are still refused (`approval_unavailable`), as nothing yet keeps a secret away from the session and results.
 
 ### Home Assistant channel
 
-Provided by `@opennest/plugin-homeassistant` under `approval.channels.homeassistant`. It uses the `url` and `token` of `drivers.homeassistant`, which must be set. The notification describes the actions, rendered by the server from the planned actions, never from text written by the agent. Each action is one line that starts with the device from the inventory, for example `Front door (lock in entrance): run unlock(code="1234")` or `Garage (door in entrance): set position to "100"`. Values chosen by the agent are quoted, capped at 40 characters (then `…`), and control, format and bidirectional characters are removed from every field. Elicitation dialogs use the same text.
+Provided by `@opennest/plugin-homeassistant` under `approval.channels.homeassistant`. It uses the `url` and `token` of `drivers.homeassistant`, which must be set. The notification describes the actions, rendered by the server from the planned actions, never from text written by the agent. Each action is one line that starts with the device from the inventory, for example `Front door (lock in entrance): run unlock(code="<pin>")` or `Garage (door in entrance): set position to "100"`. Values chosen by the agent are quoted, capped at 40 characters (then `…`), and control, format and bidirectional characters are removed from every field. Elicitation dialogs use the same text.
 
-- **`mode: code`** (default; any `notify` service): the notification carries a 6-digit one-time code, valid for `codeTtlSeconds` (default 300, at most 3600). The user gives it to the agent, which calls `respond` with `{ "type": "approval", "code": "482913" }`. A wrong or missing code returns `invalid_code`; the third wrong code for a request cancels the program (`interaction_aborted`), whatever `OPENNEST_MAX_FAILED_RESUMES` says. When three approval requests end this way or expire within 10 minutes (a request cancelled after a wrong code or past its expiry counts too), new approval requests are refused for 10 minutes (`approval_unavailable`). A code cannot deny: use `cancel`.
+- **`mode: code`** (default; any `notify` service): the notification carries a 6-digit one-time code, valid for `codeTtlSeconds` (default 300, at most 3600). The user gives it to the agent, which calls `respond` with `{ "type": "approval", "code": "<6-digit code>" }`. A wrong or missing code returns `invalid_code`; the third wrong code for a request cancels the program (`interaction_aborted`), whatever `OPENNEST_MAX_FAILED_RESUMES` says. When three approval requests end this way or expire within 10 minutes (a request cancelled after a wrong code or past its expiry counts too), new approval requests are refused for 10 minutes (`approval_unavailable`). A code cannot deny: use `cancel`.
 - **`mode: actionable`** (Home Assistant companion app): the notification carries **Approve** and **Deny** buttons, and no code. The request also lasts `codeTtlSeconds`. The server listens for `mobile_app_notification_action` events over a websocket (Home Assistant may require an administrator token for that subscription). Limits:
   - a tap made while the websocket is down is lost, and the request expires;
   - if the subscription is refused, it is only retried on the next reconnection;
@@ -194,7 +194,7 @@ The result is `waiting_for_approval`:
 {
   status: 'waiting_for_approval'
   approval: {
-    channel: string // e.g. 'Home Assistant'
+    channel: string // e.g. 'homeassistant'
     method: 'code' | 'push'
     prompt: string // what to tell the user, and how to call `respond`
     expiresAt: string // ISO 8601
@@ -203,7 +203,7 @@ The result is `waiting_for_approval`:
 ```
 
 - `method: 'code'`: ask the user for the code and relay it. Never guess it.
-- `method: 'push'`: the tool call first waits up to `inlineWaitSeconds` (about 20 s) for the tap; the single tool queue is held, so other tools wait meanwhile. If it returns `waiting_for_approval`, ask the user to approve on their phone, then call `respond` with `{ "type": "approval" }` to check (same wait).
+- `method: 'push'`: the tool call first waits up to `inlineWaitSeconds` (default 20 s, at most 60 s) for the tap; the single tool queue is held, so other tools wait meanwhile. If it returns `waiting_for_approval`, ask the user to approve on their phone, then call `respond` with `{ "type": "approval" }` to check (same wait).
 
 While an approval is pending, `run_dsl` and `answer_suggestion` are `blocked` (`interaction_pending`), any other `respond` type gets `approval_required` (without spending the budget), `get_session` shows `pendingApproval` instead of `pendingInteraction`, and `cancel` abandons the program. Codes never appear in results or in `get_session`. After `expiresAt`, `get_session` no longer shows the approval but the program is still pending: `respond` with `{ "type": "approval" }` returns `approval_expired` and cancels it.
 
@@ -215,7 +215,7 @@ When the user approves during a tool call (a push tap within the inline wait, a 
   // ...result, deviceFailures, suggestions
   approval?: {
     status: 'approved'
-    channel: string // e.g. 'Home Assistant', or 'MCP client'
+    channel: string // e.g. 'homeassistant', or 'MCP client'
     method: 'code' | 'push' | 'elicitation'
     rule?: string // the rule that required the approval, e.g. 'rule:locks'
   }
@@ -241,6 +241,7 @@ The `opennest-mcp` command serves the 2025-era protocol (`elicitation/create`): 
 - When an earlier rule (`clamp`, `set`, `ask`) rewrites a sensitive action of a multi-action batch (an `@all` target list), the user approves the rewritten action, but the other actions keep their planned values in the prompt: once they are rewritten in turn, a second approval is asked for them. Approved values are never replaced by others.
 - Secret questions are refused at run time, even with a `direct` channel configured.
 - Elicitation is `relayed` and trusts the MCP client: it is only used for `client_elicitation`.
+- **Rate limit.** At most 6 approval requests reach a human in any 10 minutes (each request a channel sent, and each elicitation dialog offered, counted per server process). Beyond that the program is cancelled with `approval_unavailable` (`Too many approval requests: approvals are paused for a few minutes.`) and no notification is sent, until the oldest request leaves the 10-minute window. This limits push fatigue: a stream of requests the user ends up accepting without reading.
 
 - The Home Assistant driver (`@opennest/plugin-homeassistant`) rejects action arguments named after an HA target key (`entity_id`, `device_id`, `area_id`, `floor_id`, `label_id`) or named `target`, and always applies the configured `target` last, so an argument cannot redirect a service call to another entity. When an action declares `parameters`, undeclared arguments are rejected. An action **without** declared `parameters` still passes its other arguments to the service as data (they can override the configured `data`), so the service itself decides what they do: declare `parameters` on generic service actions, or do not expose services whose data can reach other entities.
 
@@ -406,7 +407,7 @@ type InteractionPrompt =
 | `suggestion_aborted`           | `failed`  | Too many invalid answers to one suggestion; only it was dismissed (session and siblings kept).                                                                                           |
 | `interaction_aborted`          | `failed`  | Too many invalid answers (`OPENNEST_MAX_FAILED_RESUMES`), three wrong approval codes for one request, or an approved action could not be resumed; the program was cancelled. Start over. |
 | `approval_required`            | `failed`  | `respond` used another `type` while an approval is pending. Only the user can approve.                                                                                                   |
-| `approval_unavailable`         | `failed`  | No channel can reach the user, the question needs a secret, or approvals are paused after repeated failures (10 minutes); the program was cancelled. Not retryable.                      |
+| `approval_unavailable`         | `failed`  | No channel can reach the user, the question needs a secret, approvals are paused after repeated failures (10 minutes), or too many approval requests were sent (6 per 10 minutes); the program was cancelled. Not retryable. |
 | `approval_denied`              | `failed`  | The user denied the action; it was not run and the program stopped.                                                                                                                      |
 | `approval_expired`             | `failed`  | The request expired; the program was cancelled. Call `run_dsl` again to send a new one.                                                                                                  |
 | `invalid_code`                 | `failed`  | The approval code is wrong or missing; the approval stays pending. Retryable up to three wrong codes per request.                                                                        |
