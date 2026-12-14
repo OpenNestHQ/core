@@ -1,5 +1,9 @@
 import type { PlannedAction } from '../middleware/types.js'
-import type { ApprovalSubjectAction, AssuranceLevel } from '@opennest/lang-core'
+import type {
+  ApprovalRoute,
+  ApprovalSubjectAction,
+  AssuranceLevel,
+} from '@opennest/lang-core'
 import { ASSURANCE_LEVELS } from '@opennest/lang-core'
 import { describeValue } from '../middleware/describe.js'
 
@@ -22,6 +26,36 @@ export function strongestLevel(
   return levels.reduce((strongest, level) =>
     compareAssurance(level, strongest) > 0 ? level : strongest,
   )
+}
+
+/**
+ * A copy of the route without its empty lists; `undefined` when nothing is
+ * left, so an empty route and no route are the same.
+ */
+export function normalizeRoute(
+  route: ApprovalRoute | undefined,
+): ApprovalRoute | undefined {
+  const channels = route?.channels ?? []
+  const approvers = route?.approvers ?? []
+  if (channels.length === 0 && approvers.length === 0) return undefined
+  return {
+    ...(channels.length > 0 ? { channels: [...channels] } : {}),
+    ...(approvers.length > 0 ? { approvers: [...approvers] } : {}),
+  }
+}
+
+/**
+ * Identifies a route: lists compared as sets, an empty route equal to none
+ * (empty string).
+ */
+export function routeKey(route: ApprovalRoute | undefined): string {
+  const normalized = normalizeRoute(route)
+  if (!normalized) return ''
+  const sorted = (list: string[] | undefined) => [...new Set(list ?? [])].sort()
+  return JSON.stringify({
+    channels: sorted(normalized.channels),
+    approvers: sorted(normalized.approvers),
+  })
 }
 
 export function toSubjectAction(action: PlannedAction): ApprovalSubjectAction {

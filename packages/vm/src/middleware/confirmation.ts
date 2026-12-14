@@ -24,7 +24,7 @@ export function defaultMessage(action: PlannedAction): string {
   }
 }
 
-function propertyOrMethod(action: PlannedAction): string {
+export function propertyOrMethod(action: PlannedAction): string {
   switch (action.kind) {
     case 'set_property':
     case 'read_property':

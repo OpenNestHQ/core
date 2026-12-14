@@ -362,7 +362,7 @@ describe('createApprovalMiddleware', () => {
     const paused = await run(context, 'thermostat[living_room].target = 18')
 
     const interaction = interactionOf(paused)
-    expect(subjectValues(interaction)).toEqual(['18', '30'])
+    expect(subjectValues(interaction)).toEqual(['30'])
     expect(interaction.message).toContain('to 30')
     expect(await read(context, 'thermostat_living_room', 'target')).toBe(20)
 
@@ -376,12 +376,12 @@ describe('createApprovalMiddleware', () => {
       rewriteTarget(() => target),
     ])
     const first = await run(context, 'thermostat[living_room].target = 18')
-    expect(subjectValues(interactionOf(first))).toEqual(['18', '19'])
+    expect(subjectValues(interactionOf(first))).toEqual(['19'])
 
     target = 30
     const second = await answer(context, first, true)
 
-    expect(subjectValues(interactionOf(second))).toEqual(['18', '30'])
+    expect(subjectValues(interactionOf(second))).toEqual(['30'])
     expect(await read(context, 'thermostat_living_room', 'target')).toBe(20)
   })
 
@@ -396,6 +396,151 @@ describe('createApprovalMiddleware', () => {
 
     expect(interactionOf(second).approval!.level).toBe('device_signature')
     expect(await read(context, 'thermostat_living_room', 'target')).toBe(20)
+  })
+
+  it('is named after the name option', () => {
+    const mw = createApprovalMiddleware({
+      requireApproval: locksOnly,
+      name: 'rule:approval',
+    })
+    expect(mw.name).toBe('rule:approval')
+  })
+
+  it('groups a batch by route', async () => {
+    const context = setup({
+      requireApproval: action => {
+        if (action.device.id === 'lock_front') {
+          return { level: 'out_of_band_code', route: { approvers: ['alice'] } }
+        }
+        return action.device.id === 'lock_back'
+          ? { level: 'out_of_band_code' }
+          : false
+      },
+    })
+
+    const first = await run(context, UNLOCK_ALL)
+    const firstInteraction = interactionOf(first)
+    expect(subjectIds(firstInteraction)).toEqual(['lock_front'])
+    expect(firstInteraction.approval!.route).toEqual({ approvers: ['alice'] })
+
+    const second = await answer(context, first, true)
+    const secondInteraction = interactionOf(second)
+    expect(subjectIds(secondInteraction)).toEqual(['lock_back'])
+    expect(secondInteraction.approval).not.toHaveProperty('route')
+    expect(await read(context, 'lock_front', 'locked')).toBe(true)
+
+    expect((await answer(context, second, true)).status).toBe('success')
+    expect(await read(context, 'lock_front', 'locked')).toBe(false)
+    expect(await read(context, 'lock_back', 'locked')).toBe(false)
+  })
+
+  it('keeps one approval for a batch with the same route', async () => {
+    const context = setup({
+      requireApproval: action =>
+        action.device.type === 'lock'
+          ? { level: 'out_of_band_code', route: { approvers: ['alice'] } }
+          : false,
+    })
+
+    const paused = await run(context, UNLOCK_ALL)
+    expect(subjectIds(interactionOf(paused))).toEqual([
+      'lock_front',
+      'lock_back',
+    ])
+
+    expect((await answer(context, paused, true)).status).toBe('success')
+  })
+
+  it('treats an empty route as no route, and compares routes as sets', async () => {
+    const context = setup({
+      requireApproval: action =>
+        action.device.id === 'lock_front'
+          ? {
+              level: 'out_of_band_code',
+              route: { channels: [], approvers: ['bob', 'alice'] },
+            }
+          : {
+              level: 'out_of_band_code',
+              route: { approvers: ['alice', 'bob'] },
+            },
+    })
+
+    const paused = await run(context, UNLOCK_ALL)
+
+    const interaction = interactionOf(paused)
+    expect(subjectIds(interaction)).toEqual(['lock_front', 'lock_back'])
+    expect(interaction.approval!.route).toEqual({ approvers: ['bob', 'alice'] })
+  })
+
+  it('makes the route part of the decision key', async () => {
+    let approver = 'alice'
+    const context = setup({
+      requireApproval: action =>
+        action.device.type === 'lock'
+          ? { level: 'out_of_band_code', route: { approvers: [approver] } }
+          : false,
+    })
+    const first = await run(context, UNLOCK_ALL)
+    expect(interactionOf(first).approval!.route).toEqual({
+      approvers: ['alice'],
+    })
+
+    approver = 'bob'
+    const second = await answer(context, first, true)
+
+    expect(interactionOf(second).approval!.route).toEqual({
+      approvers: ['bob'],
+    })
+    expect(await read(context, 'lock_front', 'locked')).toBe(true)
+  })
+
+  it('carries the rule name', async () => {
+    const context = setup({
+      requireApproval: action =>
+        action.device.type === 'lock'
+          ? { level: 'out_of_band_code', rule: 'rule:front' }
+          : false,
+    })
+
+    const paused = await run(context, UNLOCK_ALL)
+
+    expect(interactionOf(paused).approval!.rule).toBe('rule:front')
+  })
+
+  it('reports the rule of the strongest level of a group', async () => {
+    const strongerLast = setup({
+      requireApproval: action =>
+        action.device.id === 'lock_front'
+          ? { level: 'out_of_band_code', rule: 'rule:front' }
+          : { level: 'device_signature', rule: 'rule:back' },
+    })
+    const tie = setup({
+      requireApproval: action => ({
+        level: 'out_of_band_code',
+        rule: action.device.id === 'lock_front' ? 'rule:front' : 'rule:back',
+      }),
+    })
+    const noRule = setup({ requireApproval: locksOnly })
+
+    const stronger = interactionOf(await run(strongerLast, UNLOCK_ALL))
+    expect(stronger.approval!.level).toBe('device_signature')
+    expect(stronger.approval!.rule).toBe('rule:back')
+    expect(interactionOf(await run(tie, UNLOCK_ALL)).approval!.rule).toBe(
+      'rule:front',
+    )
+    expect(
+      interactionOf(await run(noRule, UNLOCK_ALL)).approval,
+    ).not.toHaveProperty('rule')
+  })
+
+  it('lists a rewritten action in place of its planned entry', async () => {
+    const context = setup({ requireApproval: thermostatOnly }, [
+      rewriteTarget(() => 25),
+    ])
+
+    const paused = await run(context, 'thermostat[living_room].target = 18')
+
+    expect(subjectValues(interactionOf(paused))).toEqual(['25'])
   })
 
   it('keeps at most 256 decisions, dropping the oldest first', async () => {

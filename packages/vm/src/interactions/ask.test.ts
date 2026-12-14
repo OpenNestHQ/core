@@ -615,6 +615,78 @@ describe('ask() with approval', () => {
     expect(interaction.approval!.secret).toBe(true)
   })
 
+  it('copies the route and the rule into the approval', async () => {
+    const route = { channels: ['homeassistant'], approvers: ['alice'] }
+    const interaction = await pauseOn({
+      ...pin,
+      approval: { level: 'out_of_band_code', route, rule: 'rule:pin' },
+    })
+    route.approvers.push('mallory')
+
+    expect(interaction.approval).toMatchObject({
+      level: 'out_of_band_code',
+      route: { channels: ['homeassistant'], approvers: ['alice'] },
+      rule: 'rule:pin',
+    })
+  })
+
+  it('asks again for the same question under another route or rule', async () => {
+    const ask = createAsk()
+    const answers: number[] = []
+    const mw: Middleware = async (ctx, next) => {
+      const question = { ...pin, scope: 'statement' as const }
+      const level = 'out_of_band_code' as const
+      answers.push(
+        ask(ctx, { ...question, approval: { level } }),
+        ask(ctx, {
+          ...question,
+          approval: { level, route: { channels: [], approvers: [] } },
+        }),
+        ask(ctx, {
+          ...question,
+          approval: { level, route: { approvers: ['alice'] } },
+        }),
+        ask(ctx, {
+          ...question,
+          approval: { level, route: { approvers: ['alice'] }, rule: 'rule:a' },
+        }),
+      )
+      return next()
+    }
+    const h = harness([mw])
+    const answer = (result: VMResult, value: number) =>
+      h.resume({
+        interactionId: pendingId(result),
+        type: 'number_input',
+        value,
+      })
+
+    const first = await h.run('tv[living_room].power = on')
+    const routed = await answer(first, 1)
+    expect(routed.interaction).toMatchObject({
+      approval: { route: { approvers: ['alice'] } },
+    })
+    const ruled = await answer(routed, 2)
+    expect(ruled.interaction).toMatchObject({ approval: { rule: 'rule:a' } })
+
+    const done = await answer(ruled, 3)
+    expect(done.status).toBe('success')
+    expect(answers).toEqual([1, 1, 2, 3])
+  })
+
+  it('rejects a malformed route or rule', () => {
+    for (const approval of [
+      { level: 'out_of_band_code', route: { approvers: 'alice' } },
+      { level: 'out_of_band_code', route: { channels: [1] } },
+      { level: 'out_of_band_code', route: null },
+      { level: 'out_of_band_code', rule: 3 },
+    ]) {
+      expect(() =>
+        validateQuestion({ ...pin, approval } as unknown as AskQuestion),
+      ).toThrow(/approval\.(route|rule)/)
+    }
+  })
+
   it('adds no approval to a question without one', async () => {
     const interaction = await pauseOn(pin)
 

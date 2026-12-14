@@ -5,13 +5,16 @@ import type {
   NumberInputInteraction,
   TextInputInteraction,
 } from './types.js'
-import { isAssuranceLevel } from './approval.js'
+import { isAssuranceLevel, normalizeRoute, routeKey } from './approval.js'
 import type { ApprovalRequirement, ApprovalSubject } from '@opennest/lang-core'
 
 export type AskScope = 'device' | 'statement'
 
-/** Marks a question that only a human may answer. */
-type AskApproval = Pick<ApprovalRequirement, 'level' | 'secret'>
+/** Marks a question that only a human may answer, optionally routed and named after a rule. */
+type AskApproval = Pick<
+  ApprovalRequirement,
+  'level' | 'secret' | 'route' | 'rule'
+>
 
 export type AskQuestion =
   | {
@@ -143,11 +146,13 @@ function generateId(): string {
  * share one answer.
  *
  * `approval` marks the interaction as one that only a human may answer; the
- * answer is replayed like any other, but only to questions of the same level.
+ * answer is replayed like any other, but only to questions of the same level,
+ * route (an empty route is no route; lists compare as sets) and rule.
  *
  * Invalid questions (empty key, `choice` without options or with duplicate
  * option values, `min > max`, unknown `approval.level`, non-boolean
- * `approval.secret`) throw a plain `Error`.
+ * `approval.secret`, `approval.route` not made of string lists, non-string
+ * `approval.rule`) throw a plain `Error`.
  */
 export function createAsk(): AskFn {
   const store = new AskStore()
@@ -161,11 +166,7 @@ export function createAsk(): AskFn {
     const programId = ctx.session.programId
     const deviceId =
       (question.scope ?? 'device') === 'device' ? ctx.action.device.id : '*'
-    // An answer never satisfies the same question at another approval level.
-    const level = question.approval
-      ? `::approval:${question.approval.level}`
-      : ''
-    const answerKey = `${ctx.session.cursor}::${deviceId}::${question.type}::${question.key}${level}`
+    const answerKey = `${ctx.session.cursor}::${deviceId}::${question.type}::${question.key}${approvalKey(question.approval)}`
 
     const answer = store.get(programId, answerKey)
     if (answer !== undefined) return answer as AskAnswer<Q>
@@ -178,6 +179,17 @@ export function createAsk(): AskFn {
       question,
     } satisfies AskContext)
   }
+}
+
+/** An answer never satisfies the same question under another approval. */
+function approvalKey(approval: AskApproval | undefined): string {
+  if (!approval) return ''
+  const route = routeKey(approval.route)
+  return (
+    `::approval:${approval.level}` +
+    (route !== '' ? `::route:${route}` : '') +
+    (approval.rule !== undefined ? `::rule:${approval.rule}` : '')
+  )
 }
 
 /** `caller` prefixes error messages: `ask` or `suggest`. */
@@ -197,6 +209,18 @@ export function validateQuestion(question: AskQuestion, caller = 'ask'): void {
   if (secret !== undefined && typeof secret !== 'boolean') {
     throw new Error(
       `${caller}(): question "${question.key}" has a non-boolean approval.secret`,
+    )
+  }
+  const route: unknown = question.approval?.route
+  if (route !== undefined && !isRoute(route)) {
+    throw new Error(
+      `${caller}(): question "${question.key}" has an approval.route whose channels and approvers are not lists of strings`,
+    )
+  }
+  const rule: unknown = question.approval?.rule
+  if (rule !== undefined && typeof rule !== 'string') {
+    throw new Error(
+      `${caller}(): question "${question.key}" has a non-string approval.rule`,
     )
   }
   switch (question.type) {
@@ -240,6 +264,15 @@ export function validateQuestion(question: AskQuestion, caller = 'ask'): void {
   }
 }
 
+function isRoute(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const { channels, approvers } = value as Record<string, unknown>
+  const isStringList = (list: unknown) =>
+    list === undefined ||
+    (Array.isArray(list) && list.every(item => typeof item === 'string'))
+  return isStringList(channels) && isStringList(approvers)
+}
+
 type InputInteraction =
   TextInputInteraction | NumberInputInteraction | ChoiceInteraction
 
@@ -247,10 +280,13 @@ function toInteraction(question: AskQuestion): InputInteraction {
   const interaction = toInputInteraction(question)
   const { approval } = question
   if (approval) {
+    const route = normalizeRoute(approval.route)
     interaction.approval = {
       level: approval.level,
       ...(approval.secret !== undefined ? { secret: approval.secret } : {}),
       subject: toQuestionSubject(question),
+      ...(route ? { route } : {}),
+      ...(approval.rule !== undefined ? { rule: approval.rule } : {}),
     }
   }
   return interaction
