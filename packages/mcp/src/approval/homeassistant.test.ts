@@ -9,6 +9,7 @@ import {
 import type { HAActionSource } from './homeassistant.js'
 import type { ApprovalRequest, ApprovalTicket } from './channel.js'
 import type { HomeAssistantApprovalConfig } from './policy.js'
+import { renderSubject } from './render.js'
 
 const HA_URL = 'http://ha.local:8123'
 const TOKEN = 'test-token-123'
@@ -51,28 +52,30 @@ function actionsRequest(
   actions: ApprovalSubjectAction[],
   requestId = 'req-1',
 ): ApprovalRequest {
+  const subject: ApprovalRequest['requirement']['subject'] = {
+    kind: 'actions',
+    actions,
+  }
   return {
     requestId,
     interactionId: 'int-1',
-    requirement: {
-      level: 'out_of_band_code',
-      subject: { kind: 'actions', actions },
-    },
+    requirement: { level: 'out_of_band_code', subject },
+    text: renderSubject(subject),
   }
+}
+
+const QUESTION_SUBJECT: ApprovalRequest['requirement']['subject'] = {
+  kind: 'question',
+  key: 'duration',
+  type: 'text_input',
+  message: 'How long?',
 }
 
 const QUESTION: ApprovalRequest = {
   requestId: 'req-1',
   interactionId: 'int-1',
-  requirement: {
-    level: 'out_of_band_code',
-    subject: {
-      kind: 'question',
-      key: 'duration',
-      type: 'text_input',
-      message: 'How long?',
-    },
-  },
+  requirement: { level: 'out_of_band_code', subject: QUESTION_SUBJECT },
+  text: renderSubject(QUESTION_SUBJECT),
 }
 
 function makeChannel(

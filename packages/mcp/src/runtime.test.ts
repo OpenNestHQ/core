@@ -20,6 +20,7 @@ import type {
   ApprovalTicket,
   HumanApprovalChannel,
 } from './approval/channel.js'
+import { renderSubject } from './approval/render.js'
 
 type Statement = ExecutedStatementSummary['statement']
 
@@ -1100,6 +1101,7 @@ describe('approval', () => {
     const channel: HumanApprovalChannel = {
       name,
       level: opts.level ?? 'out_of_band_code',
+      answerPath: 'relayed',
       supports,
       request,
       check,
@@ -1146,6 +1148,18 @@ describe('approval', () => {
     })
     return { fake, runtime }
   }
+
+  it('gives the channel the subject rendered by the runtime as text', async () => {
+    const a = fakeChannel()
+    const { runtime } = setup([a.channel])
+
+    await runtime.runDsl('$lock.locked = false')
+
+    const [request] = a.request.mock.calls[0] ?? []
+    expect(request?.text).toBe(renderSubject(request!.requirement.subject))
+    expect(request?.text.length).toBeGreaterThan(0)
+    expect(request).not.toHaveProperty('approvers')
+  })
 
   it('routes an approval interaction to the channel', async () => {
     const a = fakeChannel()
@@ -2175,6 +2189,7 @@ describe('elicitation', () => {
     const channel: HumanApprovalChannel = {
       name: 'code',
       level: 'out_of_band_code',
+      answerPath: 'relayed',
       supports: () => true,
       request,
       check: async () => ({ status: 'pending' }),

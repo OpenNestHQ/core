@@ -685,6 +685,7 @@ describe('approval end to end', () => {
     const channel: HumanApprovalChannel = {
       name: 'fake',
       level: 'out_of_band_code',
+      answerPath: 'relayed',
       supports: () => true,
       request: async request => ({
         requestId: request.requestId,

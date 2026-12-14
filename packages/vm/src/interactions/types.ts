@@ -1,5 +1,5 @@
 import type { Session } from '../types.js'
-import type { ApprovalRequirement } from './approval.js'
+import type { ApprovalRequirement } from '@opennest/lang-core'
 
 // ──── Interaction discriminated union ────
 

@@ -241,6 +241,7 @@ describe('createOpenNestServer', () => {
           {
             name: 'fake',
             level: 'out_of_band_code',
+            answerPath: 'relayed',
             supports: () => true,
             request: async request => ({
               requestId: request.requestId,

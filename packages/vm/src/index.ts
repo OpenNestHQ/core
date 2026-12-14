@@ -63,8 +63,8 @@ export type {
   ActionParameterResponse,
 } from './interactions/types.js'
 
+export { ASSURANCE_LEVELS } from '@opennest/lang-core'
 export {
-  ASSURANCE_LEVELS,
   isAssuranceLevel,
   compareAssurance,
   strongestLevel,
@@ -72,10 +72,17 @@ export {
 } from './interactions/approval.js'
 export type {
   AssuranceLevel,
+  AnswerPath,
+  ApprovalRoute,
   ApprovalSubjectAction,
   ApprovalSubject,
   ApprovalRequirement,
-} from './interactions/approval.js'
+  ApprovalRequest,
+  ApprovalMethod,
+  ApprovalTicket,
+  ApprovalCheck,
+  HumanApprovalChannel,
+} from '@opennest/lang-core'
 
 export { InteractionError } from './interactions/errors.js'
 export { createAsk, isAskContext } from './interactions/ask.js'

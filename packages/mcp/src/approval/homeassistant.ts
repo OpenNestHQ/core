@@ -7,7 +7,6 @@ import type { ApprovalRequest, HumanApprovalChannel } from './channel.js'
 import { CodeBook } from './codes.js'
 import type { HomeAssistantApprovalConfig } from './policy.js'
 import { PushBook } from './push.js'
-import { renderSubject } from './render.js'
 
 /** Longest a code may stay valid, whatever the inventory asks for. */
 const MAX_CODE_TTL_SECONDS = 3600
@@ -218,19 +217,19 @@ export function createHomeAssistantChannel(options: {
   return {
     name: NAME,
     level: 'out_of_band_code',
+    answerPath: config.mode === 'actionable' ? 'direct' : 'relayed',
 
     supports: request => targetsOf(config.notify, request).length > 0,
 
     async request(request) {
-      const { requestId, requirement } = request
+      const { requestId, text } = request
       const targets = targetsOf(config.notify, request)
       if (targets.length === 0) {
         throw new Error('No Home Assistant notify target for this approval')
       }
-      const subject = renderSubject(requirement.subject)
       const expiresAt = now() + ttlSeconds * 1000
       // Opened before sending: a tap may arrive before the sends have settled.
-      const content = open(requestId, subject, expiresAt)
+      const content = open(requestId, text, expiresAt)
       const sends = await Promise.allSettled(
         targets.map(target => notify(target, content)),
       )

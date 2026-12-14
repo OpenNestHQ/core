@@ -6,7 +6,7 @@ import type {
   TextInputInteraction,
   TextInputResponse,
 } from './types.js'
-import type { ApprovalRequirement } from './approval.js'
+import type { ApprovalRequirement } from '@opennest/lang-core'
 
 export type InputAnswerSpec = (
   | Pick<TextInputInteraction, 'type'>

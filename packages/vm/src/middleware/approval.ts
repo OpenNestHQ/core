@@ -3,7 +3,7 @@ import { PauseSignal, BlockSignal } from './types.js'
 import { defaultMessage, fingerprint } from './confirmation.js'
 import type { ConfirmationResumeContext } from './confirmation.js'
 import { strongestLevel, toSubjectAction } from '../interactions/approval.js'
-import type { AssuranceLevel } from '../interactions/approval.js'
+import type { AssuranceLevel } from '@opennest/lang-core'
 
 const MAX_DECISIONS = 256
 

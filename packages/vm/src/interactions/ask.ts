@@ -6,7 +6,7 @@ import type {
   TextInputInteraction,
 } from './types.js'
 import { isAssuranceLevel } from './approval.js'
-import type { ApprovalRequirement, ApprovalSubject } from './approval.js'
+import type { ApprovalRequirement, ApprovalSubject } from '@opennest/lang-core'
 
 export type AskScope = 'device' | 'statement'
 

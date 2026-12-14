@@ -11,6 +11,7 @@ import type {
 import { compareAssurance } from '@opennest/vm'
 import type { ApprovalRequirement } from '@opennest/vm'
 import type { Adjustment } from '@opennest/rules'
+import { renderSubject } from './approval/render.js'
 import { toToolResult } from './result.js'
 import type {
   ApprovalPrompt,
@@ -395,6 +396,7 @@ export function createGuardedRuntime(
       requestId: randomBytes(16).toString('hex'),
       interactionId: interaction.id,
       requirement,
+      text: renderSubject(requirement.subject),
     }
     const candidates = channels
       .filter(channel => {
