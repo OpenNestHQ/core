@@ -17,6 +17,12 @@ export interface ApprovalChannelInstance {
   // Names of the people this channel can reach.
   approvers: string[]
   warnings?: string[]
+  // Startup check of the config against the outside world (does each target
+  // exist?), called once the devices are ready and before `start`. Each error
+  // and warning is a full message starting with the config path
+  // (`approval.channels.<name>...`); an error stops the startup. A check that
+  // cannot run reports a warning, not an error.
+  verify?(): Promise<{ errors: string[]; warnings: string[] }>
   // Opens connections; called once the devices are ready.
   start?(): void
   close?(): Promise<void>

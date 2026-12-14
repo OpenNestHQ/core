@@ -101,6 +101,12 @@ export interface ApprovalOptions {
   inlineWaitMs?: number
   /** Clock used for ticket expiry, in ms since the epoch. */
   now?: () => number
+  /**
+   * Called when a channel fails to send a request (it threw, or returned an
+   * unusable ticket), before the next channel is tried. Diagnostics only: it
+   * changes no result, and an error it throws is ignored.
+   */
+  onChannelError?: (channel: string, error: unknown) => void
 }
 
 export const DEFAULT_MAX_FAILED_RESUMES = 2
@@ -325,6 +331,14 @@ export function createGuardedRuntime(
   const defaultApprovers = options?.approval?.defaultApprovers ?? []
   const inlineWaitMs = clampWaitMs(options?.approval?.inlineWaitMs)
   const now = options?.approval?.now ?? Date.now
+  const onChannelError = options?.approval?.onChannelError
+  const reportChannelError = (channel: string, error: unknown): void => {
+    try {
+      onChannelError?.(channel, error)
+    } catch {
+      // A diagnostic must not change the outcome of the request.
+    }
+  }
   let pendingApproval: PendingApproval | null = null
   // The interaction a `needs_elicitation` result asked the client about.
   let pendingElicitation: ElicitableInteraction | null = null
@@ -532,13 +546,18 @@ export function createGuardedRuntime(
       let ticket: ApprovalTicket
       try {
         ticket = await channel.request(request)
-      } catch {
+      } catch (error) {
+        reportChannelError(channel.name, error)
         continue
       }
       // The channel answered: a human was reached, whatever the ticket.
       recordRequest()
       if (!isValidTicket(ticket, request)) {
         // Unusable ticket: treat it like a failed send.
+        reportChannelError(
+          channel.name,
+          new Error('the channel returned an unusable ticket'),
+        )
         try {
           channel.release(ticket)
         } catch {

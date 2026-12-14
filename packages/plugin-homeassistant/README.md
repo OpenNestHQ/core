@@ -460,6 +460,16 @@ approval:
 Unknown keys are rejected; errors name the faulty path (for example
 `approval.channels.homeassistant.approvers.alice`), never its value.
 
+At startup the channel reads the notify services of Home Assistant
+(`GET /api/services`) and fails the start, naming the approver, when one of the
+`approvers` services does not exist
+(`approval.channels.homeassistant.approvers.bob: notify.x14 does not exist in
+Home Assistant (available: notify.mobile_app_bob, ...)`). If the list cannot be
+read (Home Assistant unreachable, an error status, an unexpected answer), it
+only warns that approvals may fail. The token is never printed. A failed send
+is printed on stderr as `Home Assistant could not be reached` or
+`Home Assistant answered <status>`, without the code, token or service.
+
 The answer path depends on the mode: `actionable` is `direct` (the tap reaches the server through Home Assistant, never through the agent or the MCP client), `code` is `relayed` (the person gives the code to the agent). Only secret questions need `direct`. The channel only approves actions: questions (`ask` with `approval`) are never sent to it, as a code or a button cannot carry their answer. The notifications are for the approvers the rules chose (`to` of the rule, else the device owners, else `defaultApprovers`), see the [`@opennest/mcp` README](../mcp/README.md#approval).
 
 The channel notifies the approvers the runtime chose for the request; names

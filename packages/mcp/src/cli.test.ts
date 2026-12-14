@@ -313,7 +313,9 @@ ${middlewares}`
 
 // A plugin providing two approval channels, `phone` and `pager`, configured
 // by `approval.channels.<name>`: `level`, `answerPath`, `approvers` (a list),
-// `warning`, and `fail` (the factory throws that message).
+// `warning`, `fail` (the factory throws that message), `startFail`, and
+// `verifyErrors` / `verifyWarnings` (what `verify` returns, when either is set)
+// and `verifyThrows` (`verify` throws that message).
 const CHANNEL_PLUGIN = `
 const log = (globalThis.__opennestLifecycle ??= [])
 function entry(name) {
@@ -335,6 +337,18 @@ function entry(name) {
         },
         approvers: settings.approvers ?? [],
         ...(settings.warning ? { warnings: [settings.warning] } : {}),
+        ...(settings.verifyErrors || settings.verifyWarnings || settings.verifyThrows
+          ? {
+              async verify() {
+                log.push('verify ' + name)
+                if (settings.verifyThrows) throw new Error(settings.verifyThrows)
+                return {
+                  errors: settings.verifyErrors ?? [],
+                  warnings: settings.verifyWarnings ?? [],
+                }
+              },
+            }
+          : {}),
         start() {
           log.push('start ' + name)
           if (settings.startFail) throw new Error(settings.startFail)
@@ -439,6 +453,7 @@ describe('runCli approval wiring', () => {
       channels: [],
       inlineWaitMs: 20_000,
       defaultApprovers: [],
+      onChannelError: expect.any(Function),
     })
     const result = await client.runDsl('door[entrance].unlock()')
     expect(result.status).toBe('success')
@@ -670,6 +685,95 @@ approval:
 
     expect(lifecycle()).toContain('close phone')
     expect(stderr()).toContain('Failed to close devices: stuck')
+  })
+
+  it('fails to start when a channel check finds an error, closing everything', async () => {
+    const close = vi.spyOn(DeviceRegistry.prototype, 'close')
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: { verifyErrors: ['approval.channels.phone.approvers.alice: no such phone'] }
+    pager: {}
+`)
+    const error = await errorAt(path)
+
+    expect(error.message).toBe(
+      `Invalid approval section in ${path}: approval.channels.phone.approvers.alice: no such phone`,
+    )
+    expect(lifecycle()).toEqual([
+      'create phone',
+      'create pager',
+      'whenReady',
+      'verify phone',
+      'close phone',
+      'close pager',
+    ])
+    expect(close).toHaveBeenCalled()
+  })
+
+  it('joins the errors of the channel checks, in approval.channels order', async () => {
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    pager: { verifyErrors: ['approval.channels.pager: one'] }
+    phone: { verifyErrors: ['approval.channels.phone: two', 'approval.channels.phone: three'] }
+`)
+    const error = await errorAt(path)
+
+    expect(error.message).toBe(
+      `Invalid approval section in ${path}: approval.channels.pager: one; approval.channels.phone: two; approval.channels.phone: three`,
+    )
+    expect(lifecycle()).not.toContain('start pager')
+  })
+
+  it('prints the warnings of the channel checks and starts', async () => {
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: { verifyWarnings: ['approval.channels.phone: could not check'] }
+`)
+    const { shutdown, stderr } = await startAt(path)
+
+    expect(stderr()).toContain(
+      'Approval warning: approval.channels.phone: could not check',
+    )
+    expect(lifecycle()).toEqual([
+      'create phone',
+      'whenReady',
+      'verify phone',
+      'start phone',
+    ])
+    await shutdown()
+  })
+
+  it('warns and starts when a channel check cannot run', async () => {
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: { verifyThrows: 'offline' }
+`)
+    const { shutdown, stderr } = await startAt(path)
+
+    expect(stderr()).toContain(
+      'Approval warning: approval.channels.phone: the startup check failed: offline',
+    )
+    expect(lifecycle()).toContain('start phone')
+    await shutdown()
+  })
+
+  it('prints a failed approval send on stderr', async () => {
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: {}
+`)
+    const { options, shutdown, stderr } = await startAt(path)
+
+    options.approval?.onChannelError?.('phone', new Error('not sent'))
+    options.approval?.onChannelError?.('phone', 'plain failure')
+
+    expect(stderr()).toEqual(
+      expect.arrayContaining([
+        'OpenNest approval channel phone: send failed: not sent',
+        'OpenNest approval channel phone: send failed: plain failure',
+      ]),
+    )
+    await shutdown()
   })
 
   it('creates the Home Assistant channel of the plugin', async () => {

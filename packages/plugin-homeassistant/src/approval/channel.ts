@@ -13,6 +13,7 @@ import {
 } from './config.js'
 import type { HomeAssistantApprovalConfig } from './config.js'
 import { PushBook } from './push.js'
+import { verifyNotifyServices } from './verify.js'
 
 /** Longest a code may stay valid, whatever the inventory asks for. */
 const MAX_CODE_TTL_SECONDS = 3600
@@ -311,10 +312,19 @@ export const homeAssistantApprovalChannel: ApprovalChannelPluginEntry = {
     const config = parseHomeAssistantApprovalConfig(raw)
     const { url, token } = driverSettings(inventory)
     const approvers = Object.keys(config.approvers)
+    // A mistyped service would only show as failed sends: checked at startup.
+    const verify = () =>
+      verifyNotifyServices({
+        url,
+        token,
+        approvers: config.approvers,
+        timeoutMs: DEFAULT_SEND_TIMEOUT_MS,
+      })
     if (config.mode === 'code') {
       return {
         channel: createHomeAssistantChannel({ url, token, config }),
         approvers,
+        verify,
       }
     }
     // Button taps arrive as events, on a connection of the channel's own.
@@ -327,6 +337,7 @@ export const homeAssistantApprovalChannel: ApprovalChannelPluginEntry = {
     return {
       channel,
       approvers,
+      verify,
       start: () => socket.start(),
       close: () => socket.close(),
     }

@@ -1126,6 +1126,7 @@ describe('approval', () => {
       maxFailedResumes?: number
       inlineWaitMs?: number
       now?: () => number
+      onChannelError?: (channel: string, error: unknown) => void
     } = {},
   ) {
     const fake = fakeClient(null)
@@ -1153,6 +1154,9 @@ describe('approval', () => {
         now: options.now ?? (() => NOW),
         ...(options.inlineWaitMs !== undefined
           ? { inlineWaitMs: options.inlineWaitMs }
+          : {}),
+        ...(options.onChannelError !== undefined
+          ? { onChannelError: options.onChannelError }
           : {}),
       },
     })
@@ -2022,6 +2026,66 @@ describe('approval', () => {
     expect(result).toMatchObject({
       status: 'waiting_for_approval',
       approval: { channel: 'good' },
+    })
+  })
+
+  describe('onChannelError', () => {
+    it('reports a failed send with the channel name and error, then falls back', async () => {
+      const onChannelError = vi.fn()
+      const a = fakeChannel({ name: 'a', requestFails: true })
+      const b = fakeChannel({ name: 'b' })
+      const { runtime } = setup([a.channel, b.channel], { onChannelError })
+
+      const result = seen(await runtime.runDsl('$lock.locked = false'))
+
+      expect(onChannelError).toHaveBeenCalledTimes(1)
+      expect(onChannelError).toHaveBeenCalledWith('a', expect.any(Error))
+      expect(result).toMatchObject({
+        status: 'waiting_for_approval',
+        approval: { channel: 'b' },
+      })
+    })
+
+    it('still ends approval_unavailable when no channel is left', async () => {
+      const onChannelError = vi.fn()
+      const a = fakeChannel({ name: 'a', requestFails: true })
+      const { runtime, fake } = setup([a.channel], { onChannelError })
+
+      const result = seen(await runtime.runDsl('$lock.locked = false'))
+
+      expect(onChannelError).toHaveBeenCalledWith('a', expect.any(Error))
+      expect(result).toMatchObject({
+        status: 'failed',
+        error: { code: 'approval_unavailable' },
+      })
+      expect(fake.cancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('reports an unusable ticket', async () => {
+      const onChannelError = vi.fn()
+      const other = fakeChannel({ name: 'other', ticketRequestId: 'not-mine' })
+      const { runtime } = setup([other.channel], { onChannelError })
+
+      seen(await runtime.runDsl('$lock.locked = false'))
+
+      expect(onChannelError).toHaveBeenCalledWith('other', expect.any(Error))
+    })
+
+    it('is not broken by a throwing handler', async () => {
+      const onChannelError = vi.fn(() => {
+        throw new Error('handler boom')
+      })
+      const a = fakeChannel({ name: 'a', requestFails: true })
+      const b = fakeChannel({ name: 'b' })
+      const { runtime } = setup([a.channel, b.channel], { onChannelError })
+
+      const result = seen(await runtime.runDsl('$lock.locked = false'))
+
+      expect(onChannelError).toHaveBeenCalledTimes(1)
+      expect(result).toMatchObject({
+        status: 'waiting_for_approval',
+        approval: { channel: 'b' },
+      })
     })
   })
 

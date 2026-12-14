@@ -411,6 +411,34 @@ async function createChannels(
   return created
 }
 
+/**
+ * Runs the startup check of each channel, in `approval.channels` order. A
+ * check that throws is a warning: only a check that ran can fail the start.
+ */
+async function verifyChannels(
+  created: readonly CreatedChannel[],
+): Promise<{ errors: string[]; warnings: string[] }> {
+  const errors: string[] = []
+  const warnings: string[] = []
+  for (const { name, instance } of created) {
+    if (instance.verify === undefined) continue
+    try {
+      const result = await instance.verify()
+      errors.push(...result.errors)
+      warnings.push(...result.warnings)
+    } catch (error) {
+      warnings.push(
+        channelError(name, `the startup check failed: ${messageOf(error)}`),
+      )
+    }
+  }
+  return { errors, warnings }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 function infoOf({ name, instance }: CreatedChannel): ApprovalChannelInfo {
   const { level, answerPath } = instance.channel
   return { name, level, answerPath, approvers: [...instance.approvers] }
@@ -520,6 +548,16 @@ export async function runCli(
     await closing
   }
 
+  // Checked once the devices are ready, before anything is started.
+  const { errors, warnings } = await verifyChannels(created)
+  for (const warning of warnings) console.error(`Approval warning: ${warning}`)
+  if (errors.length > 0) {
+    await shutdown()
+    throw new CliConfigError(
+      `Invalid approval section in ${yamlPath}: ${errors.join('; ')}`,
+    )
+  }
+
   try {
     // Started once the devices are ready: a failed start leaves nothing open.
     for (const { instance } of created) instance.start?.()
@@ -533,6 +571,13 @@ export async function runCli(
         channels: created.map(({ instance }) => instance.channel),
         inlineWaitMs: section.inlineWaitSeconds * 1000,
         defaultApprovers: section.defaultApprovers,
+        // stdout is reserved for the MCP protocol. Channel messages carry no
+        // secret (plugin contract).
+        onChannelError: (name, error) => {
+          console.error(
+            `OpenNest approval channel ${name}: send failed: ${messageOf(error)}`,
+          )
+        },
       },
     })
     // The host closing stdin closes the transport: release the drivers.
