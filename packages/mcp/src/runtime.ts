@@ -11,8 +11,9 @@ import type {
 import { compareAssurance } from '@opennest/vm'
 import type { ApprovalRequirement } from '@opennest/vm'
 import type { Adjustment } from '@opennest/rules'
+import { resolveApprovers } from './approval/approvers.js'
 import { renderSubject } from './approval/render.js'
-import { toToolResult } from './result.js'
+import { toToolResult, writtenAdjustments } from './result.js'
 import type {
   ApprovalPrompt,
   ApprovalReceipt,
@@ -89,8 +90,13 @@ export interface GuardedRuntime {
 }
 
 export interface ApprovalOptions {
-  /** The channels that can reach a human, in any order. */
+  /**
+   * The channels that can reach a human. The strongest level is tried first;
+   * equal levels keep this order.
+   */
   channels: HumanApprovalChannel[]
+  /** Who approves for a device without owners, and a question without `to`. */
+  defaultApprovers?: string[]
   /** How long a push approval may be waited for inline, in ms. */
   inlineWaitMs?: number
   /** Clock used for ticket expiry, in ms since the epoch. */
@@ -179,10 +185,32 @@ function approvalPromptCopy(ticket: ApprovalTicket): string {
 
 /** Shown where an elicitation is pending: the user answers in the client. */
 const ELICITATION_CHANNEL = 'the MCP client'
-const ELICITATION_RECEIPT: ApprovalReceipt = {
-  status: 'approved',
-  channel: 'MCP client',
-  method: 'elicitation',
+/** The route name of MCP elicitation, reserved among channel names. */
+const ELICITATION_ROUTE = 'elicitation'
+
+/** Says the user approved through `channel`, naming the deciding rule. */
+function receiptOf(
+  channel: string,
+  method: ApprovalReceipt['method'],
+  requirement: ApprovalRequirement | undefined,
+): ApprovalReceipt {
+  const rule = requirement?.rule
+  return {
+    status: 'approved',
+    channel,
+    method,
+    ...(rule === undefined ? {} : { rule }),
+  }
+}
+
+function elicitationReceipt(interaction: UserInteraction): ApprovalReceipt {
+  return receiptOf('MCP client', 'elicitation', approvalOf(interaction))
+}
+
+/** Whether the route lets the request go through the channel named `name`. */
+function routeAllows(requirement: ApprovalRequirement, name: string): boolean {
+  const names = requirement.route?.channels
+  return names === undefined || names.includes(name)
 }
 
 function approvalRequiredMessage(channel: string): string {
@@ -207,6 +235,7 @@ function approvalOf(
 interface PendingApproval {
   interactionId: string
   interactionType: UserInteraction['type']
+  requirement: ApprovalRequirement
   channel: HumanApprovalChannel
   ticket: ApprovalTicket
   /** Wrong codes submitted for this request. */
@@ -278,6 +307,7 @@ export function createGuardedRuntime(
   const maxFailedResumes =
     options?.maxFailedResumes ?? DEFAULT_MAX_FAILED_RESUMES
   const channels = options?.approval?.channels ?? []
+  const defaultApprovers = options?.approval?.defaultApprovers ?? []
   const inlineWaitMs = clampWaitMs(options?.approval?.inlineWaitMs)
   const now = options?.approval?.now ?? Date.now
   let pendingApproval: PendingApproval | null = null
@@ -326,6 +356,38 @@ export function createGuardedRuntime(
     } catch {
       // fail closed even if the core cannot be reached
     }
+  }
+
+  /**
+   * The rewrites this program wrote so far, taken from the log. Read before
+   * the program is cancelled: cancelling resets the session.
+   */
+  const takeWrittenAdjustments = (): Adjustment[] => {
+    if (takeAdjustments === undefined) return []
+    try {
+      const session = client.getSession()
+      const executed = session.history.slice(executedBaseline)
+      return writtenAdjustments(executed, takeAdjustments(session.programId))
+    } catch {
+      // Adjustments are informational: the failure is reported regardless.
+      return []
+    }
+  }
+
+  /** Adds the rewrites written so far to a failure that ends the program. */
+  const withAdjustments = (
+    result: ToolResult,
+    adjustments: Adjustment[],
+  ): ToolResult =>
+    result.status === 'failed' && adjustments.length > 0
+      ? { ...result, adjustments }
+      : result
+
+  /** Cancels the program, reporting the rewrites it wrote before. */
+  const endProgram = async (result: ToolResult): Promise<ToolResult> => {
+    const adjustments = takeWrittenAdjustments()
+    await cancelProgram()
+    return withAdjustments(result, adjustments)
   }
 
   /** Counts a failed approval request; enough of them pause approvals. */
@@ -385,24 +447,26 @@ export function createGuardedRuntime(
     releasePending()
     pendingElicitation = null
     if (requirement.secret === true) {
-      await cancelProgram()
-      return failedResult('approval_unavailable', SECRET_QUESTION_MESSAGE)
+      return endProgram(
+        failedResult('approval_unavailable', SECRET_QUESTION_MESSAGE),
+      )
     }
     if (approvalsPaused()) {
-      await cancelProgram()
-      return failedResult('approval_unavailable', COOLDOWN_MESSAGE)
+      return endProgram(failedResult('approval_unavailable', COOLDOWN_MESSAGE))
     }
     const request: ApprovalRequest = {
       requestId: randomBytes(16).toString('hex'),
       interactionId: interaction.id,
       requirement,
       text: renderSubject(requirement.subject),
+      approvers: resolveApprovers(requirement, defaultApprovers),
     }
     const candidates = channels
       .filter(channel => {
         if (compareAssurance(channel.level, requirement.level) < 0) {
           return false
         }
+        if (!routeAllows(requirement, channel.name)) return false
         try {
           return channel.supports(request)
         } catch {
@@ -430,6 +494,7 @@ export function createGuardedRuntime(
       pendingApproval = {
         interactionId: interaction.id,
         interactionType: interaction.type,
+        requirement,
         channel,
         ticket,
         wrongCodes: 0,
@@ -443,10 +508,11 @@ export function createGuardedRuntime(
       }
     }
     // The weakest channel, last: only when the client declared it and the
-    // requirement accepts it.
+    // requirement (level and route) accepts it.
     if (
       env?.elicitation === true &&
       compareAssurance('client_elicitation', requirement.level) >= 0 &&
+      routeAllows(requirement, ELICITATION_ROUTE) &&
       isElicitable(interaction)
     ) {
       pendingElicitation = interaction
@@ -455,8 +521,7 @@ export function createGuardedRuntime(
         form: toElicitationForm(interaction),
       }
     }
-    await cancelProgram()
-    return failedResult('approval_unavailable', NO_CHANNEL_MESSAGE)
+    return endProgram(failedResult('approval_unavailable', NO_CHANNEL_MESSAGE))
   }
 
   /**
@@ -494,19 +559,22 @@ export function createGuardedRuntime(
     failedResumes = 0
     if (result.status === 'error' && resumeLeftCoreStuck(result)) {
       // Never leave the core paused with no ticket behind it.
-      await cancelProgram()
-      return failedResult('interaction_aborted', RESUME_FAILED_MESSAGE)
+      return endProgram(
+        failedResult('interaction_aborted', RESUME_FAILED_MESSAGE),
+      )
     }
     return handleApprovedRun(result, receipt, env)
   }
 
   /** Resumes a confirmation the human denied, and ends the program. */
   const resumeDenied = async (): Promise<ToolResult> => {
+    let adjustments: Adjustment[]
     try {
       const result = await client.resumePending({
         type: 'confirmation',
         confirmed: false,
       })
+      adjustments = takeWrittenAdjustments()
       // A denial ends the program: never let it run on or pause again, and
       // never leave the core paused after a failed resume.
       if (
@@ -516,10 +584,14 @@ export function createGuardedRuntime(
         await cancelProgram()
       }
     } catch {
+      adjustments = takeWrittenAdjustments()
       await cancelProgram()
     }
     failedResumes = 0
-    return failedResult('approval_denied', DENIED_MESSAGE)
+    return withAdjustments(
+      failedResult('approval_denied', DENIED_MESSAGE),
+      adjustments,
+    )
   }
 
   /**
@@ -562,11 +634,12 @@ export function createGuardedRuntime(
         releasePending(false)
         if (held.interactionType !== 'confirmation') {
           // Only confirmations can be answered from a channel decision.
-          await cancelProgram()
-          return failedResult('approval_unavailable', NO_CHANNEL_MESSAGE)
+          return endProgram(
+            failedResult('approval_unavailable', NO_CHANNEL_MESSAGE),
+          )
         }
         const { channel, method } = held.ticket
-        return resumeApproved({ status: 'approved', channel, method }, env)
+        return resumeApproved(receiptOf(channel, method, held.requirement), env)
       }
       case 'denied': {
         releasePending(false)
@@ -574,18 +647,18 @@ export function createGuardedRuntime(
       }
       case 'expired': {
         releasePending(true)
-        await cancelProgram()
         failedResumes = 0
-        return failedResult('approval_expired', EXPIRED_MESSAGE)
+        return endProgram(failedResult('approval_expired', EXPIRED_MESSAGE))
       }
       case 'invalid': {
         if (inline) break
         held.wrongCodes += 1
         if (held.wrongCodes >= MAX_WRONG_CODES) {
           releasePending(true)
-          await cancelProgram()
           failedResumes = 0
-          return failedResult('interaction_aborted', WRONG_CODES_MESSAGE)
+          return endProgram(
+            failedResult('interaction_aborted', WRONG_CODES_MESSAGE),
+          )
         }
         return failedResult('invalid_code', INVALID_CODE_MESSAGE)
       }
@@ -626,9 +699,8 @@ export function createGuardedRuntime(
     result: ToolResult,
   ): Promise<ToolResult> => {
     pendingElicitation = null
-    await cancelProgram()
     failedResumes = 0
-    return result
+    return endProgram(result)
   }
 
   /** An unusable answer to an elicited question: ask again, within budget. */
@@ -675,7 +747,7 @@ export function createGuardedRuntime(
     if (held.type === 'confirmation') {
       pendingElicitation = null
       return isApproval(outcome)
-        ? resumeApproved(ELICITATION_RECEIPT, env)
+        ? resumeApproved(elicitationReceipt(held), env)
         : resumeDenied()
     }
     if (outcome.action !== 'accept') {
@@ -696,10 +768,11 @@ export function createGuardedRuntime(
     pendingElicitation = null
     failedResumes = 0
     if (result.status === 'error' && resumeLeftCoreStuck(result)) {
-      await cancelProgram()
-      return failedResult('interaction_aborted', RESUME_FAILED_MESSAGE)
+      return endProgram(
+        failedResult('interaction_aborted', RESUME_FAILED_MESSAGE),
+      )
     }
-    return handleApprovedRun(result, ELICITATION_RECEIPT, env)
+    return handleApprovedRun(result, elicitationReceipt(held), env)
   }
 
   const runDsl = async (
@@ -826,9 +899,10 @@ export function createGuardedRuntime(
     }
     if (approvalOf(pending) !== undefined) {
       // Paused on an approval the runtime holds no ticket for: fail closed.
-      await cancelProgram()
       failedResumes = 0
-      return failedResult('approval_unavailable', NO_CHANNEL_MESSAGE)
+      return endProgram(
+        failedResult('approval_unavailable', NO_CHANNEL_MESSAGE),
+      )
     }
     let result: RunResult
     try {

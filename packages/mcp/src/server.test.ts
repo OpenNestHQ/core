@@ -223,7 +223,21 @@ describe('createOpenNestServer', () => {
       message: 'Unlock?',
       approval: {
         level: 'out_of_band_code',
-        subject: { kind: 'actions', actions: [] },
+        subject: {
+          kind: 'actions',
+          actions: [
+            {
+              deviceId: 'lock_1',
+              deviceName: 'Lock',
+              deviceType: 'lock',
+              room: 'entrance',
+              owners: [],
+              operation: 'set_property',
+              name: 'locked',
+              value: 'off',
+            },
+          ],
+        },
       },
     }
     let paused = false
@@ -233,22 +247,27 @@ describe('createOpenNestServer', () => {
     })
     client.getPendingInteraction = () => (paused ? interaction : null)
     const codes: (string | undefined)[] = []
+    const approvers: (string[] | undefined)[] = []
     const c = await connect({
       client,
       devices: DEVICES,
       approval: {
+        defaultApprovers: ['alice'],
         channels: [
           {
             name: 'fake',
             level: 'out_of_band_code',
             answerPath: 'relayed',
             supports: () => true,
-            request: async request => ({
-              requestId: request.requestId,
-              channel: 'fake',
-              method: 'code',
-              expiresAt: Date.now() + 300_000,
-            }),
+            request: async request => {
+              approvers.push(request.approvers)
+              return {
+                requestId: request.requestId,
+                channel: 'fake',
+                method: 'code',
+                expiresAt: Date.now() + 300_000,
+              }
+            },
             check: async (_ticket, { code }) => {
               codes.push(code)
               return { status: 'pending' }
@@ -263,6 +282,7 @@ describe('createOpenNestServer', () => {
       arguments: { dsl: 'lock[entrance].locked = off' },
     })
     expect(run.result.structuredContent.status).toBe('waiting_for_approval')
+    expect(approvers).toEqual([['alice']])
     for (const response of [
       { type: 'approval', code: '012345' },
       { type: 'approval' },

@@ -3,23 +3,20 @@ import { existsSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { DeviceRegistry } from '@opennest/devices'
-import type { Device, InventoryYaml } from '@opennest/devices'
-import { HAWebSocketClient, toHaWsUrl } from '@opennest/plugin-homeassistant'
-import { parseRules } from '@opennest/rules'
-import type { Rules } from '@opennest/rules'
-import { createApprovalMiddleware, OpenNestClient } from '@opennest/sdk'
-import { compareAssurance, strongestLevel } from '@opennest/vm'
-import type { AssuranceLevel, PlannedAction } from '@opennest/vm'
-import type { HumanApprovalChannel } from './approval/channel.js'
-import {
-  createHAActionSource,
-  createHomeAssistantChannel,
-} from './approval/homeassistant.js'
-import { levelFor, parseApprovalConfig } from './approval/policy.js'
 import type {
-  ApprovalConfig,
-  HomeAssistantApprovalConfig,
-} from './approval/policy.js'
+  ApprovalChannelInstance,
+  Device,
+  InventoryYaml,
+} from '@opennest/devices'
+import { parseApprovalSection, parseRules } from '@opennest/rules'
+import type {
+  ApprovalChannelInfo,
+  ApprovalSection,
+  Rules,
+} from '@opennest/rules'
+import { OpenNestClient } from '@opennest/sdk'
+import { compareAssurance } from '@opennest/vm'
+import type { ApprovalNeed, PlannedAction } from '@opennest/vm'
 import { DEFAULT_MAX_FAILED_RESUMES } from './runtime.js'
 import { createOpenNestServer } from './server.js'
 import type { DeviceResourceEntry } from './server.js'
@@ -106,6 +103,20 @@ function printRules(rules: Rules): void {
   }
 }
 
+// One line per configured channel: name, level, answer path, plugin. Never
+// its config (tokens, notify services).
+function printChannels(created: readonly CreatedChannel[]): void {
+  for (const { name, plugin, instance } of created) {
+    const { level, answerPath } = instance.channel
+    console.error(
+      `OpenNest approval channel ${name} (${level}, ${answerPath}) from ${plugin}`,
+    )
+    for (const warning of instance.warnings ?? []) {
+      console.error(`Approval warning: ${name}: ${warning}`)
+    }
+  }
+}
+
 export interface CliOptions {
   /** Called once the transport closed and the client was released. */
   onClosed?: () => void
@@ -141,36 +152,50 @@ function loadFailure(yamlPath: string, error: unknown): CliConfigError {
   )
 }
 
-/** The strongest level any write to the device needs, or `false`. */
-function deviceLevel(
-  config: ApprovalConfig,
-  device: Device,
-): AssuranceLevel | false {
+/** Device types the startup notice watches; information only, not a policy. */
+const NOTICE_TYPES = ['lock', 'door', 'garage_door', 'alarm', 'alarm_panel']
+
+/** The channel name of MCP elicitation, reserved in `approval.channels`. */
+const ELICITATION = 'elicitation'
+
+const ELICITATION_INFO: ApprovalChannelInfo = {
+  name: ELICITATION,
+  level: 'client_elicitation',
+  answerPath: 'relayed',
+  approvers: [],
+}
+
+type NeedOf = (action: PlannedAction) => ApprovalNeed | false
+
+/**
+ * The writes a device declares: each property set and each action invoked,
+ * with no value (a condition on `value` is then false). A device declaring
+ * nothing is judged on a write with no name, so rules on the device apply.
+ */
+function declaredWrites(device: Device): PlannedAction[] {
+  const target = device as unknown as PlannedAction['device']
   const actions = keysOf(device.driverConfig.actions) ?? []
   const properties = keysOf(device.driverConfig.properties) ?? []
-  const target = device as unknown as PlannedAction['device']
-  const probes: PlannedAction[] = [
+  const writes: PlannedAction[] = [
     ...actions.map(
       method => ({ kind: 'invoke_action', device: target, method }) as const,
     ),
     ...properties.map(
       property =>
-        ({
-          kind: 'set_property',
-          device: target,
-          property,
-          value: { kind: 'string', value: '' },
-        }) as PlannedAction,
+        ({ kind: 'set_property', device: target, property }) as PlannedAction,
     ),
   ]
-  if (probes.length === 0) {
-    // Nothing declared: judge a write with no name, so type rules apply.
-    probes.push({ kind: 'invoke_action', device: target, method: '' })
+  if (writes.length === 0) {
+    writes.push({ kind: 'invoke_action', device: target, method: '' })
   }
-  const levels = probes
-    .map(probe => levelFor(config, probe))
-    .filter((level): level is AssuranceLevel => level !== false)
-  return levels.length === 0 ? false : strongestLevel(levels)
+  return writes
+}
+
+/** What the declared writes of a device need, those needing nothing left out. */
+function needsOf(needOf: NeedOf, device: Device): ApprovalNeed[] {
+  return declaredWrites(device)
+    .map(needOf)
+    .filter((need): need is ApprovalNeed => need !== false)
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -178,111 +203,201 @@ function plural(count: number, one: string, many: string): string {
 }
 
 /**
- * Startup warnings about sensitive devices no approval can reach. They name
- * owners and device ids only, never a token or a notify service.
+ * One line per device of a watched type that no approve rule covers: the
+ * agent can operate it with its own confirmation.
+ */
+export function approvalNotices(needOf: NeedOf, devices: Device[]): string[] {
+  return devices
+    .filter(
+      device =>
+        NOTICE_TYPES.includes(device.type) &&
+        needsOf(needOf, device).length === 0,
+    )
+    .map(
+      ({ id, type }) =>
+        `OpenNest notice: ${id} (${type}) has no approve rule: the agent can operate it with its own confirmation.`,
+    )
+}
+
+/** The configured channels that may carry `need`, by level and route. */
+function carriers(
+  need: ApprovalNeed,
+  channels: readonly ApprovalChannelInfo[],
+): ApprovalChannelInfo[] {
+  const names = need.route?.channels
+  return channels.filter(
+    channel =>
+      compareAssurance(channel.level, need.level) >= 0 &&
+      (names === undefined || names.includes(channel.name)),
+  )
+}
+
+function approversPaths(channels: readonly ApprovalChannelInfo[]): string {
+  return channels
+    .map(channel => `approval.channels.${channel.name}.approvers`)
+    .join(' or ')
+}
+
+/**
+ * Startup warnings about approvals no configured channel can send. They name
+ * approvers, owners and device ids only, never a token or a notify service.
+ * `channels` are the plugin channels (elicitation reaches nobody by name).
  */
 export function approvalWarnings(
-  config: ApprovalConfig,
+  needOf: NeedOf,
   devices: Device[],
+  channels: readonly ApprovalChannelInfo[],
+  defaultApprovers: readonly string[],
 ): string[] {
-  const sensitive = devices
-    .map(device => ({ device, level: deviceLevel(config, device) }))
-    .filter(
-      (entry): entry is { device: Device; level: AssuranceLevel } =>
-        entry.level !== false,
-    )
-  if (sensitive.length === 0) return []
-  const notify = config.homeassistant?.notify
-  if (notify === undefined) {
-    // Elicitation can still take `client_elicitation`; nothing takes more.
-    const refused = sensitive.filter(
-      ({ level }) => compareAssurance(level, 'client_elicitation') > 0,
-    ).length
-    if (refused === 0) return []
-    return [
-      `Approval warning: ${refused} sensitive ${plural(refused, 'device', 'devices')}, no approval channel: ${plural(refused, 'its', 'their')} writes will be refused.`,
-    ]
-  }
   const warnings: string[] = []
-  const unowned = sensitive
-    .filter(({ device }) => (device.owners ?? []).length === 0)
-    .map(({ device }) => device.id)
-  if (unowned.length > 0 && notify.default === undefined) {
+  const reachable = new Set(channels.flatMap(channel => channel.approvers))
+  for (const name of new Set(defaultApprovers)) {
+    if (reachable.has(name)) continue
     warnings.push(
-      `Approval warning: sensitive ${plural(unowned.length, 'device', 'devices')} ${unowned.join(', ')} ${plural(unowned.length, 'has', 'have')} no owners and approval.homeassistant.notify.default is not set: approvals for ${plural(unowned.length, 'it', 'them')} cannot be sent.`,
+      `Approval warning: default approver ${JSON.stringify(name)} is not reachable by any approval channel.`,
     )
   }
-  const unreachable = new Map<string, string[]>()
-  for (const { device } of sensitive) {
-    for (const owner of new Set(device.owners ?? [])) {
-      if (Object.hasOwn(notify.owners, owner)) continue
-      unreachable.set(owner, [...(unreachable.get(owner) ?? []), device.id])
+
+  const sensitive = devices
+    .map(device => ({ device, needs: needsOf(needOf, device) }))
+    .filter(({ needs }) => needs.length > 0)
+  if (sensitive.length === 0) return warnings
+  if (channels.length === 0) {
+    // Elicitation can still take `client_elicitation`; nothing takes more.
+    const refused = sensitive.filter(({ needs }) =>
+      needs.some(
+        need => compareAssurance(need.level, 'client_elicitation') > 0,
+      ),
+    ).length
+    if (refused > 0) {
+      warnings.push(
+        `Approval warning: ${refused} sensitive ${plural(refused, 'device', 'devices')}, no approval channel: ${plural(refused, 'its', 'their')} writes will be refused.`,
+      )
+    }
+    return warnings
+  }
+
+  const unowned: string[] = []
+  // Per owner and channel list: the devices whose approvals cannot reach them.
+  const unreachable = new Map<
+    string,
+    { owner: string; paths: string; ids: string[] }
+  >()
+  for (const { device, needs } of sensitive) {
+    const owners = [...new Set(device.owners ?? [])]
+    for (const need of needs) {
+      // The rule names its approvers (checked at startup), or no channel is
+      // strong enough (the runtime may still elicit): owners are not used.
+      if (need.route?.approvers !== undefined) continue
+      const eligible = carriers(need, channels)
+      if (eligible.length === 0) continue
+      if (owners.length === 0) {
+        if (defaultApprovers.length === 0 && !unowned.includes(device.id)) {
+          unowned.push(device.id)
+        }
+        continue
+      }
+      const paths = approversPaths(eligible)
+      for (const owner of owners) {
+        if (eligible.some(channel => channel.approvers.includes(owner))) {
+          continue
+        }
+        const key = JSON.stringify([owner, paths])
+        const entry = unreachable.get(key) ?? { owner, paths, ids: [] }
+        if (!entry.ids.includes(device.id)) entry.ids.push(device.id)
+        unreachable.set(key, entry)
+      }
     }
   }
-  for (const [owner, ids] of unreachable) {
+  if (unowned.length > 0) {
+    warnings.push(
+      `Approval warning: sensitive ${plural(unowned.length, 'device', 'devices')} ${unowned.join(', ')} ${plural(unowned.length, 'has', 'have')} no owners and approval.defaultApprovers is not set: approvals for ${plural(unowned.length, 'it', 'them')} cannot be sent.`,
+    )
+  }
+  for (const { owner, paths, ids } of unreachable.values()) {
     const many = ids.length > 1
     warnings.push(
-      `Approval warning: owner ${JSON.stringify(owner)} of sensitive ${many ? 'devices' : 'device'} ${ids.join(', ')} has no entry in approval.homeassistant.notify.owners: approvals for ${many ? 'these devices' : 'this device'} cannot be sent to them.`,
+      `Approval warning: owner ${JSON.stringify(owner)} of sensitive ${many ? 'devices' : 'device'} ${ids.join(', ')} has no entry in ${paths}: approvals for ${many ? 'these devices' : 'this device'} cannot be sent to them.`,
     )
   }
   return warnings
 }
 
-function readApprovalConfig(raw: unknown, yamlPath: string): ApprovalConfig {
-  try {
-    return parseApprovalConfig(raw)
-  } catch (error) {
-    throw new CliConfigError(
-      `Invalid approval section in ${yamlPath}: ${(error as Error).message}`,
-    )
-  }
+/** A channel created from `approval.channels.<name>` by a plugin. */
+interface CreatedChannel {
+  name: string
+  plugin: string
+  instance: ApprovalChannelInstance
 }
 
-interface HomeAssistantSettings {
-  url: string
-  token: string
-  config: HomeAssistantApprovalConfig
+/** Closes what the channels opened; best-effort, errors on stderr only. */
+async function closeChannels(
+  created: readonly CreatedChannel[],
+): Promise<void> {
+  await Promise.all(
+    created.map(async ({ name, instance }) => {
+      try {
+        await instance.close?.()
+      } catch (error) {
+        console.error(
+          `Failed to close approval channel ${name}: ${(error as Error).message}`,
+        )
+      }
+    }),
+  )
+}
+
+/** A plugin error with the channel path in front, unless it starts with it. */
+function channelError(name: string, error: unknown): string {
+  const path = `approval.channels.${name}`
+  const message = String((error as Error | null)?.message ?? error)
+  return message.startsWith(path) ? message : `${path}: ${message}`
 }
 
 /**
- * What the Home Assistant channel needs, when the `approval` section
- * configures it. Opens no connection.
+ * Creates each configured channel through the plugin providing it, in
+ * `approval.channels` order. Nothing is started. On an error, the channels
+ * already created are closed and the message carries the channel path.
  */
-function homeAssistantSettings(
-  { homeassistant }: ApprovalConfig,
-  inventory: Readonly<InventoryYaml>,
-): HomeAssistantSettings | undefined {
-  if (homeassistant === undefined) return undefined
-  const { url, token } = inventory.drivers?.homeassistant ?? {}
-  if (typeof url !== 'string' || !url || typeof token !== 'string' || !token) {
-    throw new CliConfigError(
-      'approval.homeassistant needs the homeassistant driver (url and token) in drivers',
-    )
-  }
-  return { url, token, config: homeassistant }
-}
-
-/** The configured channels, and how to close what they opened. */
-function openApprovalChannels(settings: HomeAssistantSettings | undefined): {
-  channels: HumanApprovalChannel[]
-  close: () => Promise<void>
-} {
-  if (settings === undefined) return { channels: [], close: async () => {} }
-  if (settings.config.mode === 'code') {
-    return {
-      channels: [createHomeAssistantChannel(settings)],
-      close: async () => {},
+async function createChannels(
+  section: ApprovalSection,
+  registry: DeviceRegistry,
+): Promise<CreatedChannel[]> {
+  const factories = registry.getApprovalChannelFactories()
+  const inventory = registry.getInventory() as InventoryYaml
+  const created: CreatedChannel[] = []
+  for (const [name, config] of Object.entries(section.channels)) {
+    const factory = factories.get(name)
+    try {
+      if (name === ELICITATION) {
+        throw new Error(
+          `${ELICITATION} is the MCP client's own channel and takes no configuration`,
+        )
+      }
+      if (factory === undefined) {
+        const loaded = registry.getPluginProvenance().map(p => p.name)
+        throw new Error(
+          `no plugin provides this approval channel; loaded plugins: ${loaded.length === 0 ? 'none' : loaded.join(', ')}`,
+        )
+      }
+      const instance = factory.entry.create({ config, inventory })
+      created.push({ name, plugin: factory.plugin, instance })
+      if (instance.channel.name !== name) {
+        throw new Error(
+          `the plugin's channel is named ${JSON.stringify(instance.channel.name)}`,
+        )
+      }
+    } catch (error) {
+      await closeChannels(created)
+      throw new Error(channelError(name, error), { cause: error })
     }
   }
-  // Button taps arrive as events, on a connection of the channel's own.
-  const socket = new HAWebSocketClient({
-    url: toHaWsUrl(settings.url.replace(/\/+$/, '')),
-    token: settings.token,
-  })
-  const actions = createHAActionSource(socket)
-  const channel = createHomeAssistantChannel({ ...settings, actions })
-  socket.start()
-  return { channels: [channel], close: () => socket.close() }
+  return created
+}
+
+function infoOf({ name, instance }: CreatedChannel): ApprovalChannelInfo {
+  const { level, answerPath } = instance.channel
+  return { name, level, answerPath, approvers: [...instance.approvers] }
 }
 
 /** Resolves once the server is connected; returns an idempotent shutdown. */
@@ -307,57 +422,75 @@ export async function runCli(
   printProvenance(registry)
 
   const inventory = registry.getInventory()
+  let section: ApprovalSection
+  let created: CreatedChannel[]
+  try {
+    const { approval } = inventory as Readonly<
+      InventoryYaml & { approval?: unknown }
+    >
+    section = parseApprovalSection(approval)
+    created = await createChannels(section, registry)
+  } catch (error) {
+    await registry.close().catch(() => {})
+    throw new CliConfigError(
+      `Invalid approval section in ${yamlPath}: ${(error as Error).message}`,
+    )
+  }
+  // A failed start closes what was opened: channels first, then devices.
+  const abandon = async (message: string): Promise<never> => {
+    await closeChannels(created)
+    await registry.close().catch(() => {})
+    throw new CliConfigError(message)
+  }
+
+  const infos = created.map(infoOf)
   let rules: Rules
   try {
     rules = parseRules(inventory.middlewares, {
       timezone: inventory.timezone,
       env,
+      approval: { channels: [...infos, ELICITATION_INFO] },
     })
   } catch (error) {
-    await registry.close().catch(() => {})
-    throw new CliConfigError(
+    return abandon(
       `Invalid middlewares in ${yamlPath}: ${(error as Error).message}`,
     )
   }
   printRules(rules)
+  printChannels(created)
 
-  let config: ApprovalConfig
-  let homeAssistant: HomeAssistantSettings | undefined
-  try {
-    const { approval } = inventory as Readonly<
-      InventoryYaml & { approval?: unknown }
-    >
-    config = readApprovalConfig(approval, yamlPath)
-    homeAssistant = homeAssistantSettings(config, inventory)
-  } catch (error) {
-    await registry.close().catch(() => {})
-    throw error
-  }
-
+  // Always present: the approval runtime is passed above.
+  const needOf: NeedOf = rules.approvalNeed ?? (() => false)
   const devices = toDeviceEntries(registry.getDevices())
   // stdout is reserved for the MCP protocol: diagnostics go to stderr.
-  for (const warning of approvalWarnings(config, registry.getDevices())) {
-    console.error(warning)
+  for (const line of [
+    ...approvalWarnings(
+      needOf,
+      registry.getDevices(),
+      infos,
+      section.defaultApprovers,
+    ),
+    ...approvalNotices(needOf, registry.getDevices()),
+  ]) {
+    console.error(line)
   }
+  // Rules run first, the approval step last among them; the application
+  // adds no middleware of its own.
   const client = new OpenNestClient({
     devices: registry,
-    middleware: [
-      ...rules.middleware,
-      createApprovalMiddleware({
-        requireApproval: action => levelFor(config, action),
-      }),
-    ],
+    middleware: rules.middleware,
   })
   try {
     await client.whenReady()
   } catch (error) {
+    await closeChannels(created)
     throw new CliConfigError(
       `Failed to initialize devices from ${yamlPath}: ${(error as Error).message}`,
     )
   }
 
-  // Opened once the devices are ready: a failed start leaves nothing open.
-  const approval = openApprovalChannels(homeAssistant)
+  // Started once the devices are ready: a failed start leaves nothing open.
+  for (const { instance } of created) instance.start?.()
 
   // Best-effort: diagnostics go to stderr, never stdout.
   const closeOrReport = (what: string, close: Promise<void>): Promise<void> =>
@@ -369,7 +502,7 @@ export async function runCli(
   const shutdown = async (): Promise<void> => {
     closing ??= Promise.all([
       closeOrReport('devices', client.close()),
-      closeOrReport('the approval connection', approval.close()),
+      closeChannels(created),
     ])
     await closing
   }
@@ -380,8 +513,9 @@ export async function runCli(
     maxFailedResumes,
     takeAdjustments: rules.takeAdjustments,
     approval: {
-      channels: approval.channels,
-      inlineWaitMs: config.inlineWaitSeconds * 1000,
+      channels: created.map(({ instance }) => instance.channel),
+      inlineWaitMs: section.inlineWaitSeconds * 1000,
+      defaultApprovers: section.defaultApprovers,
     },
   })
   // The host closing stdin closes the transport: release the drivers.

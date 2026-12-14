@@ -27,8 +27,7 @@ export {
   EVENT_VERIFY_TIMEOUT_MS,
 } from './homeassistant.js'
 export { validateDeviceBindings } from './ha/validate.js'
-export { HAWebSocketClient, HAWsAuthError, toHaWsUrl } from './ha/ws.js'
-export type { HAIncomingMessage } from './ha/ws.js'
+export { HAWsAuthError } from './ha/ws.js'
 export type {
   HARawPropertyConfig,
   HARawActionConfig,

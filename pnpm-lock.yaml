@@ -188,9 +188,6 @@ importers:
       '@opennest/devices':
         specifier: workspace:^
         version: link:../devices
-      '@opennest/plugin-homeassistant':
-        specifier: workspace:^
-        version: link:../plugin-homeassistant
       '@opennest/rules':
         specifier: workspace:^
         version: link:../rules

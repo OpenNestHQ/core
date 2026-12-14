@@ -48,7 +48,7 @@ Typical MCP client entry:
 
 The inventory is loaded once at startup. If it is missing, unreadable or invalid (including its [`approval`](#approval) section), or if one of its plugins cannot be loaded, the server prints a message to stderr and exits with code 1 without serving. stdout is reserved for the MCP protocol; all diagnostics go to stderr. A YAML syntax error is reported by reason, line and column only, without quoting the file.
 
-At startup the server also warns on stderr (and still starts) when a sensitive device cannot be approved: once per owner of a sensitive device who has no entry in `approval.homeassistant.notify.owners`, once for sensitive devices without owners when `notify.default` is not set, and once when sensitive devices need more than `client_elicitation` but no approval channel is configured (`N sensitive devices, no approval channel: their writes will be refused`). A device is sensitive when a write to one of its declared actions or properties needs approval under the policy (default sensitive type or a rule). Warnings name owners and device ids, never a token.
+At startup the server also prints on stderr (and still starts) one line per approval channel (`OpenNest approval channel <name> (<level>, <answerPath>) from <plugin>`) and these warnings: once per owner of a device some `approve` rule covers who has no entry in the `approvers` of the channels able to carry it (`approval.channels.<name>.approvers`), once for covered devices without owners when `approval.defaultApprovers` is not set, once per name in `defaultApprovers` that no channel reaches, and once when covered devices need more than `client_elicitation` but no approval channel is configured (`N sensitive devices, no approval channel: their writes will be refused`). It also prints a notice for each device of type `lock`, `door`, `garage_door`, `alarm` or `alarm_panel` that no `approve` rule covers (`OpenNest notice: <id> (<type>) has no approve rule: the agent can operate it with its own confirmation.`). Warnings and notices name approvers, owners and device ids, never a token or a notify service.
 
 ## Home Assistant
 
@@ -116,67 +116,45 @@ OpenNest plugin <name> <version> loaded from <file>
 
 An agent can answer `respond` on its own, so a question asked there is no protection for a sensitive action. Actions that need approval are therefore answered by the **user**, through a channel the agent does not control: a Home Assistant notification, or the MCP client's own elicitation dialog. If no channel can reach the user, the program is cancelled. Nothing ever falls back to the agent. This is a proof of concept: it has not been tried against a real Home Assistant instance.
 
-**It is on by default**, even when the inventory has no `approval` section: writes and actions on devices of type `lock`, `door`, `garage_door`, `alarm` and `alarm_panel` require `out_of_band_code`, except calls to the securing actions (`lock`, `close`, `arm*`) and unless a rule says otherwise: an explicit rule level can lower or raise the default. Without a Home Assistant channel, actions that need `out_of_band_code` are refused (`approval_unavailable`).
+**No approval is required by default.** Only `use: approve` entries of the inventory's `middlewares:` section (and `ask` entries carrying `approval`) require one; see the [`@opennest/rules` README](../rules/README.md). They run after the other rules, in one `rule:approval` step.
 
 ### The `approval` section
 
-A top-level section of the inventory, next to `drivers` and `devices`. Every key is optional, except `match` in each rule and `notify` inside `homeassistant` (its services are written `notify.<name>`). A bare `approval:` (no value) is rejected, while `approval: {}` is accepted and gives the defaults. Unknown keys are rejected.
+A top-level section of the inventory, next to `drivers` and `devices`, parsed by `@opennest/rules`. It holds switches and channel settings, no policy. Its former `defaults`, `rules` and `homeassistant` keys are removed: a YAML still using them fails at startup.
 
 ```yaml
+plugins:
+  - '@opennest/plugin-homeassistant'
+
 drivers:
   homeassistant:
     url: http://homeassistant.local:8123
     token: <long-lived-access-token>
 
 approval:
-  defaults: true # the default sensitive types need approval
   inlineWaitSeconds: 20 # push approvals only, capped at 60
-  rules: # first match wins: put the stronger and narrower rules first
-    - match: { type: light, room: bedroom, action: power }
-      level: out_of_band_code
-    - match: { type: light, room: bedroom }
-      level: client_elicitation
-    - match: { device: door_office }
-      level: none
-  homeassistant:
-    mode: code # or actionable
-    codeTtlSeconds: 300 # capped at 3600
-    notify:
-      default: notify.mobile_app_phone
-      owners:
+  defaultApprovers: [alice] # for devices without owners and questions without `to`
+  channels:
+    homeassistant: # provided by the plugin that declares it
+      mode: code # or actionable
+      codeTtlSeconds: 300 # capped at 3600
+      approvers:
         alice: notify.mobile_app_alice
 ```
 
-| Key                 | Default | Description                                                                                                                                                           |
-| ------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `defaults`          | `true`  | Whether the default sensitive types need approval. `false` leaves only your rules.                                                                                    |
-| `rules`             | `[]`    | `{ match: { type?, room?, device?, action? }, level? }`. All the `match` fields that are set must apply; `device` is a device id, `action` a property or method name. |
-| `inlineWaitSeconds` | `20`    | How long a push approval is waited for inside a tool call (at most 60).                                                                                               |
-| `homeassistant`     | none    | The [Home Assistant channel](#home-assistant-channel). Without it, only elicitation is left.                                                                          |
-
-`level` is `client_elicitation`, `out_of_band_code`, `device_signature` or `none` (see the [assurance levels](../vm/README.md#assurance-levels)). No channel provides `device_signature` yet, so such actions are refused.
-
-How the level of an action is chosen:
-
-1. **Reads are never guarded.**
-2. The **first** matching rule wins. A broad rule placed first hides a later, stronger one.
-3. A rule with an explicit `level` applies as written, even if it lowers a default, `none` included.
-4. A rule **without** `level` means `client_elicitation`, and never lowers a default: a sensitive action stays at `out_of_band_code`.
-5. With no matching rule, the defaults apply. **Securing actions are exempt**: calls to `lock`, `close` and any action whose name starts with `arm`. This covers actions only: a property write such as `locked = true` still needs approval.
-
-The policy goes by the device `type` in the inventory: a lock declared as a `switch` is not guarded unless a rule matches it.
-
-One approval covers all the sensitive actions of a statement (for example every target of an `@all` variable), at the strongest of their levels: all of them run, or none.
+Each key under `approval.channels` must be provided by a loaded plugin (otherwise startup fails and names the loaded plugins); the plugin checks its own settings. `elicitation` is reserved for the MCP client's own dialog and takes no settings.
 
 ### Channels
 
-Channels are tried from the strongest down, skipping those weaker than the required level: first Home Assistant (`out_of_band_code`) if configured and able to reach the right people, then MCP elicitation if the level is `client_elicitation` and the client supports it. If a notification cannot be sent, the next allowed channel is tried. If none is left, the program is cancelled (`approval_unavailable`).
+**Who approves**: the `to` of the rule when it sets one; otherwise, per action, the device `owners`, or `defaultApprovers` for a device without owners (an owned device never falls back to them). For a batch, only the approvers common to every action. A question uses `to`, else `defaultApprovers`.
 
-Questions that require approval (`ask()` with `approval`, for embedders) can only be answered through elicitation, so those above `client_elicitation` are refused. **Secret questions are always refused** in this proof of concept.
+**Which channel**: those at or above the required level (and named by the rule's `via`, when set) that can reach one of the approvers, from the strongest down; equal levels keep their order in `approval.channels`. If a request cannot be sent, the next one is tried. MCP elicitation comes last, if the level is `client_elicitation`, the rule's `via` allows `elicitation` and the client supports it. If none is left, the program is cancelled (`approval_unavailable`).
+
+Questions that require approval (`ask` with `approval`) can only be answered through elicitation, so those above `client_elicitation` are refused. **Secret questions are always refused** in this proof of concept.
 
 ### Home Assistant channel
 
-It uses the `url` and `token` of `drivers.homeassistant`, which must be set. The notification describes the actions, rendered by the server from the planned actions, never from text written by the agent. Each action is one line that starts with the device from the inventory, for example `Front door (lock in entrance): run unlock(code="1234")` or `Garage (door in entrance): set position to "100"`. Values chosen by the agent are quoted, capped at 40 characters (then `…`), and control, format and bidirectional characters are removed from every field. Elicitation dialogs use the same text.
+Provided by `@opennest/plugin-homeassistant` under `approval.channels.homeassistant`. It uses the `url` and `token` of `drivers.homeassistant`, which must be set. The notification describes the actions, rendered by the server from the planned actions, never from text written by the agent. Each action is one line that starts with the device from the inventory, for example `Front door (lock in entrance): run unlock(code="1234")` or `Garage (door in entrance): set position to "100"`. Values chosen by the agent are quoted, capped at 40 characters (then `…`), and control, format and bidirectional characters are removed from every field. Elicitation dialogs use the same text.
 
 - **`mode: code`** (default; any `notify` service): the notification carries a 6-digit one-time code, valid for `codeTtlSeconds` (default 300, at most 3600). The user gives it to the agent, which calls `respond` with `{ "type": "approval", "code": "482913" }`. A wrong or missing code returns `invalid_code`; the third wrong code for a request cancels the program (`interaction_aborted`), whatever `OPENNEST_MAX_FAILED_RESUMES` says. When three approval requests end this way or expire within 10 minutes (a request cancelled after a wrong code or past its expiry counts too), new approval requests are refused for 10 minutes (`approval_unavailable`). A code cannot deny: use `cancel`.
 - **`mode: actionable`** (Home Assistant companion app): the notification carries **Approve** and **Deny** buttons, and no code. The request also lasts `codeTtlSeconds`. The server listens for `mobile_app_notification_action` events over a websocket (Home Assistant may require an administrator token for that subscription). Limits:
@@ -186,7 +164,7 @@ It uses the `url` and `token` of `drivers.homeassistant`, which must be set. The
 
 The notification is dismissed on the companion app (`notify.mobile_app_*` targets only) once the request is approved, denied, expired or cancelled. A notification still open when the server shuts down stays on the phone.
 
-**Who is notified**: a device without `owners` uses `notify.default`; a device with `owners` uses the targets of those owners in `notify.owners`, and never falls back to the default. For a batch, only targets eligible for **every** action receive it; if there is none, the channel cannot be used. When there are several targets, the request succeeds if at least one accepts the notification (failures of the others are not reported), and any one recipient can approve.
+**Who is notified**: the services of the request's approvers (see [Channels](#channels)) in `approvers`; if none of them has one, the channel cannot be used. When there are several targets, the request succeeds if at least one accepts the notification (failures of the others are not reported), and any one recipient can approve.
 
 ### What the agent sees
 
@@ -219,6 +197,7 @@ When the user approves during a tool call (a push tap within the inline wait, a 
     status: 'approved'
     channel: string // e.g. 'Home Assistant', or 'MCP client'
     method: 'code' | 'push' | 'elicitation'
+    rule?: string // the rule that required the approval, e.g. 'rule:locks'
   }
 }
 ```
@@ -229,13 +208,13 @@ It never carries a code or any other request data. The agent should tell the use
 
 Elicitation is the last resort. Channels at or above the required level are tried first, so a configured Home Assistant channel takes a `client_elicitation` action approval whenever it has a target for it. The client's own dialog is used only when no channel supports the request or every send fails, the level is `client_elicitation`, and the client declares form-mode elicitation; the agent then does not receive `waiting_for_approval`. For an action, accepting with `approve: true` runs it; anything else is a denial.
 
-**Elicitation trusts the MCP client.** A client hook or a full-access mode can accept it with no human involved. That is why it is used only for `client_elicitation`, and never for the default sensitive types unless a rule lowers them to it.
+**Elicitation trusts the MCP client.** A client hook or a full-access mode can accept it with no human involved. That is why it is used only for `client_elicitation`.
 
 The `opennest-mcp` command serves the 2025-era protocol (`elicitation/create`): the tool queue is held while the user answers, for at most 300 s, after which it counts as a denial. The 2026-07-28 multi round-trip elicitation is available to embedders of `createOpenNestServer`, provided the same server instance receives the call and its retry (for example `serveStdio` with a factory, over one connection).
 
 ### Embedding
 
-`createOpenNestServer` does **not** install the guard: the CLI does. An embedder must add `createApprovalMiddleware` (re-exported by `@opennest/sdk`) to its client, with its own policy, or there is no policy-based action approval (`ask()` questions with `approval` still require it). Channels are passed as `approval: { channels, inlineWaitMs }`, where each channel implements `HumanApprovalChannel`. The inventory policy and the Home Assistant channel are not exported by this package. With no channel, elicitation is the only way to approve.
+`createOpenNestServer` does **not** install the guard: the CLI does, from the rules. An embedder must add `createApprovalMiddleware` (re-exported by `@opennest/sdk`) to its client, with its own policy, or use `parseRules` from `@opennest/rules` with its `approval` option, or there is no policy-based action approval (`ask()` questions with `approval` still require it). Channels are passed as `approval: { channels, inlineWaitMs, defaultApprovers }`, where each channel implements `HumanApprovalChannel`; equal levels keep the order of `channels`. With no channel, elicitation is the only way to approve.
 
 ### Known limitations
 

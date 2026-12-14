@@ -12,7 +12,11 @@ import type {
 } from '@opennest/sdk'
 import { createGuardedRuntime, DEFAULT_MAX_FAILED_RESUMES } from './runtime.js'
 import type { InteractionClient } from './runtime.js'
-import type { ApprovalRequirement, AssuranceLevel } from '@opennest/vm'
+import type {
+  ApprovalRequirement,
+  ApprovalSubjectAction,
+  AssuranceLevel,
+} from '@opennest/vm'
 import type {
   ApprovalCheck,
   ApprovalMethod,
@@ -1158,7 +1162,7 @@ describe('approval', () => {
     const [request] = a.request.mock.calls[0] ?? []
     expect(request?.text).toBe(renderSubject(request!.requirement.subject))
     expect(request?.text.length).toBeGreaterThan(0)
-    expect(request).not.toHaveProperty('approvers')
+    expect(request?.approvers).toEqual([])
   })
 
   it('routes an approval interaction to the channel', async () => {
@@ -2519,5 +2523,364 @@ describe('elicitation', () => {
       error: { code: 'no_pending_approval' },
     })
     expect(fake.resumePending).not.toHaveBeenCalled()
+  })
+})
+
+describe('approval routing', () => {
+  const NOW = Date.parse('2026-12-14T10:00:00.000Z')
+
+  function lockAction(owners: string[]): ApprovalSubjectAction {
+    return {
+      deviceId: 'lock_entrance',
+      deviceName: 'Front Door',
+      deviceType: 'lock',
+      room: 'entrance',
+      owners,
+      operation: 'invoke_action',
+      name: 'unlock',
+    }
+  }
+
+  function confirmation(
+    requirement: Partial<ApprovalRequirement> = {},
+  ): UserInteraction {
+    return {
+      id: 'approval_1',
+      type: 'confirmation',
+      message: 'Unlock Front Door?',
+      approval: {
+        level: 'client_elicitation',
+        subject: { kind: 'actions', actions: [lockAction(['alice'])] },
+        ...requirement,
+      },
+    }
+  }
+
+  const question: UserInteraction = {
+    id: 'ask_1',
+    type: 'text_input',
+    message: 'Which code?',
+    approval: {
+      level: 'out_of_band_code',
+      subject: {
+        kind: 'question',
+        key: 'code',
+        type: 'text_input',
+        message: 'Which code?',
+      },
+    },
+  }
+
+  /** A channel that reaches people: it supports a request with approvers. */
+  function peopleChannel(
+    name: string,
+    level: AssuranceLevel,
+    checks: ApprovalCheck[] = [],
+  ) {
+    const request = vi.fn(async (req: ApprovalRequest) => ({
+      requestId: req.requestId,
+      channel: name,
+      method: 'code' as const,
+      expiresAt: NOW + 300_000,
+    }))
+    const queue = [...checks]
+    const channel: HumanApprovalChannel = {
+      name,
+      level,
+      answerPath: 'relayed',
+      supports: req => (req.approvers ?? []).length > 0,
+      request,
+      check: async () => queue.shift() ?? { status: 'pending' },
+      release: () => {},
+    }
+    return { channel, request }
+  }
+
+  function setup(
+    interaction: UserInteraction,
+    channels: HumanApprovalChannel[],
+    options: {
+      defaultApprovers?: string[]
+      takeAdjustments?: (programId: string) => Adjustment[]
+      executed?: ExecutedStatementSummary[]
+    } = {},
+  ) {
+    const fake = fakeClient(null)
+    fake.runDsl.mockImplementation(async () => {
+      fake.setPending(interaction)
+      fake.session.history = options.executed ?? []
+      return runResult({
+        status: 'awaiting_interaction',
+        interaction,
+        executed: options.executed ?? [],
+      })
+    })
+    fake.cancel.mockImplementation(async () => {
+      fake.setPending(null)
+      fake.session.programId = 'prog_2'
+      return runResult()
+    })
+    fake.resumePending.mockImplementation(async answer => {
+      fake.setPending(null)
+      const denied = 'confirmed' in answer && answer.confirmed === false
+      return runResult({
+        status: denied ? 'error' : 'success',
+        executed: options.executed ?? [],
+        ...(denied
+          ? { errors: [{ code: 'blocked', message: 'Blocked' }] }
+          : {}),
+      })
+    })
+    const runtime = createGuardedRuntime(fake.client, {
+      approval: {
+        channels,
+        now: () => NOW,
+        ...(options.defaultApprovers !== undefined
+          ? { defaultApprovers: options.defaultApprovers }
+          : {}),
+      },
+      ...(options.takeAdjustments !== undefined
+        ? { takeAdjustments: options.takeAdjustments }
+        : {}),
+    })
+    return { fake, runtime }
+  }
+
+  it('gives the channel the approvers it resolved', async () => {
+    const a = peopleChannel('phone', 'out_of_band_code')
+    const { runtime } = setup(
+      confirmation({
+        subject: { kind: 'actions', actions: [lockAction([])] },
+      }),
+      [a.channel],
+      { defaultApprovers: ['carol'] },
+    )
+
+    await runtime.runDsl('x')
+
+    expect(a.request.mock.calls[0]?.[0].approvers).toEqual(['carol'])
+  })
+
+  it('passes the approvers of the route as is', async () => {
+    const a = peopleChannel('phone', 'out_of_band_code')
+    const { runtime } = setup(
+      confirmation({ route: { approvers: ['bob', 'dave'] } }),
+      [a.channel],
+      { defaultApprovers: ['carol'] },
+    )
+
+    await runtime.runDsl('x')
+
+    expect(a.request.mock.calls[0]?.[0].approvers).toEqual(['bob', 'dave'])
+  })
+
+  it('refuses a question nobody is designated for when channels reach people', async () => {
+    const a = peopleChannel('phone', 'out_of_band_code')
+    const { runtime, fake } = setup(question, [a.channel])
+
+    const result = await runtime.runDsl('x')
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: { code: 'approval_unavailable' },
+    })
+    expect(a.request).not.toHaveBeenCalled()
+    expect(fake.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the order of the channels for equal levels', async () => {
+    const first = peopleChannel('first', 'out_of_band_code')
+    const second = peopleChannel('second', 'out_of_band_code')
+    const { runtime } = setup(confirmation(), [first.channel, second.channel])
+
+    const result = await runtime.runDsl('x')
+
+    expect(result).toMatchObject({ approval: { channel: 'first' } })
+    expect(second.request).not.toHaveBeenCalled()
+  })
+
+  it('only uses the channels named by the route', async () => {
+    const strong = peopleChannel('signature', 'device_signature')
+    const named = peopleChannel('homeassistant', 'out_of_band_code')
+    const { runtime } = setup(
+      confirmation({ route: { channels: ['homeassistant'] } }),
+      [strong.channel, named.channel],
+    )
+
+    const result = await runtime.runDsl('x')
+
+    expect(result).toMatchObject({ approval: { channel: 'homeassistant' } })
+    expect(strong.request).not.toHaveBeenCalled()
+  })
+
+  it('never elicits when the route leaves elicitation out', async () => {
+    const { runtime } = setup(
+      confirmation({ route: { channels: ['homeassistant'] } }),
+      [],
+    )
+
+    const result = await runtime.runDsl('x', { elicitation: true })
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: { code: 'approval_unavailable' },
+    })
+  })
+
+  it('only elicits when the route names elicitation alone', async () => {
+    const a = peopleChannel('phone', 'out_of_band_code')
+    const { runtime } = setup(
+      confirmation({ route: { channels: ['elicitation'] } }),
+      [a.channel],
+    )
+
+    const result = await runtime.runDsl('x', { elicitation: true })
+
+    expect(result.status).toBe('needs_elicitation')
+    expect(a.request).not.toHaveBeenCalled()
+  })
+
+  it('reports the rule that required the approval', async () => {
+    const a = peopleChannel('phone', 'out_of_band_code', [
+      { status: 'approved' },
+    ])
+    const { runtime } = setup(confirmation({ rule: 'rule:locks' }), [a.channel])
+    await runtime.runDsl('x')
+
+    const result = await runtime.respond({ type: 'approval', code: '111111' })
+
+    expect(result).toMatchObject({
+      status: 'completed',
+      approval: { channel: 'phone', rule: 'rule:locks' },
+    })
+  })
+
+  it('reports no rule when the requirement names none', async () => {
+    const a = peopleChannel('phone', 'out_of_band_code', [
+      { status: 'approved' },
+    ])
+    const { runtime } = setup(confirmation(), [a.channel])
+    await runtime.runDsl('x')
+
+    const result = await runtime.respond({ type: 'approval', code: '111111' })
+
+    expect(result).toMatchObject({ status: 'completed' })
+    expect((result as { approval: object }).approval).not.toHaveProperty('rule')
+  })
+
+  it('reports the rule of an elicited approval', async () => {
+    const { runtime } = setup(confirmation({ rule: 'rule:locks' }), [])
+    await runtime.runDsl('x', { elicitation: true })
+
+    const result = await runtime.resolveElicitation({
+      action: 'accept',
+      content: { approve: true },
+    })
+
+    expect(result).toMatchObject({
+      status: 'completed',
+      approval: { method: 'elicitation', rule: 'rule:locks' },
+    })
+  })
+
+  describe('adjustments', () => {
+    const clamp: Adjustment = {
+      deviceId: 'thermostat_1',
+      property: 'temperature',
+      requested: 30,
+      applied: 22,
+      rule: 'rule:night-cap',
+    }
+    const written: ExecutedStatementSummary[] = [
+      {
+        statement,
+        resolvedDevices: [],
+        changes: [
+          {
+            deviceId: 'thermostat_1',
+            property: 'temperature',
+            oldValue: 19,
+            newValue: 22,
+          },
+        ],
+      },
+    ]
+
+    it('reports a rewrite and the approval on the completed result', async () => {
+      const a = peopleChannel('phone', 'out_of_band_code', [
+        { status: 'approved' },
+      ])
+      const takeAdjustments = vi.fn(() => [clamp])
+      const { runtime } = setup(confirmation(), [a.channel], {
+        takeAdjustments,
+        executed: written,
+      })
+      await runtime.runDsl('x')
+
+      const result = await runtime.respond({
+        type: 'approval',
+        code: '111111',
+      })
+
+      expect(result).toMatchObject({
+        status: 'completed',
+        adjustments: [clamp],
+        approval: { status: 'approved', channel: 'phone' },
+      })
+    })
+
+    it('reports a rewrite written before a denied approval', async () => {
+      const a = peopleChannel('phone', 'out_of_band_code', [
+        { status: 'denied' },
+      ])
+      const takeAdjustments = vi.fn(() => [clamp])
+      const { runtime } = setup(confirmation(), [a.channel], {
+        takeAdjustments,
+        executed: written,
+      })
+      await runtime.runDsl('x')
+
+      const result = await runtime.respond({ type: 'approval' })
+
+      expect(takeAdjustments).toHaveBeenCalledWith('prog_1')
+      expect(result).toEqual({
+        status: 'failed',
+        error: {
+          code: 'approval_denied',
+          message: 'The user denied the action.',
+        },
+        adjustments: [clamp],
+      })
+    })
+
+    it('reports a rewrite written before an approval no channel can carry', async () => {
+      const takeAdjustments = vi.fn(() => [clamp])
+      const { runtime } = setup(confirmation(), [], {
+        takeAdjustments,
+        executed: written,
+      })
+
+      const result = await runtime.runDsl('x')
+
+      expect(takeAdjustments).toHaveBeenCalledWith('prog_1')
+      expect(result).toMatchObject({
+        status: 'failed',
+        error: { code: 'approval_unavailable' },
+        adjustments: [clamp],
+      })
+    })
+
+    it('drops a rewrite that was not written', async () => {
+      const takeAdjustments = vi.fn(() => [{ ...clamp, applied: 18 }])
+      const { runtime } = setup(confirmation(), [], {
+        takeAdjustments,
+        executed: written,
+      })
+
+      const result = await runtime.runDsl('x')
+
+      expect(result).toMatchObject({ status: 'failed' })
+      expect(result).not.toHaveProperty('adjustments')
+    })
   })
 })

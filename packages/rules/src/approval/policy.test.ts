@@ -168,6 +168,20 @@ describe('use: approve', () => {
     }
   })
 
+  it('judges a write probed without a value: conditions on value are false', () => {
+    const need = needOf([
+      { use: 'approve', when: 'value == off', level: 'device_signature' },
+      { use: 'approve', when: 'value != off', level: 'device_signature' },
+      { use: 'approve', when: 'property == power', level: 'out_of_band_code' },
+    ])
+    const probe = {
+      kind: 'set_property',
+      device: lock,
+      property: 'power',
+    } as unknown as PlannedAction
+    expect(need(probe)).toMatchObject({ level: 'out_of_band_code' })
+  })
+
   it('applies an explicit client_elicitation level', () => {
     const need = needOf([
       {

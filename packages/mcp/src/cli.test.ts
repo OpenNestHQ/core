@@ -1,12 +1,8 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  createHAActionSource,
-  createHomeAssistantChannel,
-} from './approval/homeassistant.js'
 import {
   toDeviceEntries,
   CliConfigError,
@@ -14,13 +10,17 @@ import {
   runCli,
 } from './cli.js'
 import { createOpenNestServer } from './server.js'
-import { HAWebSocketClient } from '@opennest/plugin-homeassistant'
 import type { OpenNestClient } from '@opennest/sdk'
 
-const { ACTION_SOURCE, registryFailure } = vi.hoisted(() => ({
-  ACTION_SOURCE: { onAction: () => () => {} },
+const { registryFailure } = vi.hoisted(() => ({
   registryFailure: { error: undefined as Error | undefined },
 }))
+
+/** What the fake channel plugin and the registry did, in order. */
+function lifecycle(): string[] {
+  const global = globalThis as { __opennestLifecycle?: string[] }
+  return (global.__opennestLifecycle ??= [])
+}
 
 // A successful start must neither take over the test process stdio nor open a
 // real Home Assistant connection.
@@ -30,10 +30,6 @@ vi.mock('./server.js', () => ({
     connect: async () => {},
     close: async () => {},
   })),
-}))
-vi.mock('./approval/homeassistant.js', () => ({
-  createHomeAssistantChannel: vi.fn(() => ({ name: 'Home Assistant' })),
-  createHAActionSource: vi.fn(() => ACTION_SOURCE),
 }))
 vi.mock('@opennest/devices', async importOriginal => {
   const actual = await importOriginal<typeof import('@opennest/devices')>()
@@ -45,28 +41,13 @@ vi.mock('@opennest/devices', async importOriginal => {
       return Object.setPrototypeOf(registry, OfflineRegistry.prototype)
     }
     override async whenReady(): Promise<void> {
+      const global = globalThis as { __opennestLifecycle?: string[] }
+      ;(global.__opennestLifecycle ??= []).push('whenReady')
       if (registryFailure.error) throw registryFailure.error
     }
   }
   return { ...actual, DeviceRegistry: OfflineRegistry }
 })
-vi.mock('@opennest/plugin-homeassistant', async importOriginal => {
-  const actual =
-    await importOriginal<typeof import('@opennest/plugin-homeassistant')>()
-  /** The approval websocket; the HA driver keeps the real one. */
-  const HAWebSocketClient = vi.fn(
-    class {
-      start = vi.fn()
-      close = vi.fn(async () => {})
-    },
-  )
-  return { ...actual, HAWebSocketClient }
-})
-
-/** The approval websocket client the CLI created, if any. */
-function actionClient() {
-  return vi.mocked(HAWebSocketClient).mock.instances[0]!
-}
 
 const MOCK_DRIVER = `drivers:
   mock: {}
@@ -115,14 +96,6 @@ async function startupError(content: string): Promise<Error> {
   )
   expect(error).toBeInstanceOf(CliConfigError)
   return error as Error
-}
-
-/** Starts the CLI and returns what it handed to the server. */
-async function start(content: string) {
-  const shutdown = await runCli({ OPENNEST_YAML: inventory(content) })
-  const options = vi.mocked(createOpenNestServer).mock.lastCall![0]
-  const client = options.client as OpenNestClient
-  return { options, client, shutdown }
 }
 
 describe('resolveConfig', () => {
@@ -337,166 +310,530 @@ ${middlewares}`
   })
 })
 
+// A plugin providing two approval channels, `phone` and `pager`, configured
+// by `approval.channels.<name>`: `level`, `answerPath`, `approvers` (a list),
+// `warning`, and `fail` (the factory throws that message).
+const CHANNEL_PLUGIN = `
+const log = (globalThis.__opennestLifecycle ??= [])
+function entry(name) {
+  return {
+    name,
+    create({ config }) {
+      const settings = config ?? {}
+      if (settings.fail) throw new Error(settings.fail)
+      log.push('create ' + name)
+      return {
+        channel: {
+          name,
+          level: settings.level ?? 'out_of_band_code',
+          answerPath: settings.answerPath ?? 'relayed',
+          supports: () => true,
+          request: async () => { throw new Error('not sent') },
+          check: async () => ({ status: 'pending' }),
+          release() {},
+        },
+        approvers: settings.approvers ?? [],
+        ...(settings.warning ? { warnings: [settings.warning] } : {}),
+        start() { log.push('start ' + name) },
+        async close() { log.push('close ' + name) },
+      }
+    },
+  }
+}
+export default {
+  apiVersion: 1,
+  name: '@acme/approvals',
+  approvalChannels: [entry('phone'), entry('pager')],
+}
+`
+
+/** Writes the inventory next to the channel plugin, which it loads. */
+function withChannels(content: string): string {
+  const path = inventory(`plugins: ['./channels.mjs']\n${content}`)
+  writeFileSync(join(dirname(path), 'channels.mjs'), CHANNEL_PLUGIN)
+  return path
+}
+
+const DEVICES = `drivers:
+  mock: {}
+rooms: [entrance, office]
+devices:
+  - id: door_1
+    type: door
+    room: entrance
+    name: Front door
+    driver: mock
+    owners: [alice, bob]
+    properties: {}
+    actions: [unlock, lock]
+  - id: lock_1
+    type: lock
+    room: entrance
+    name: Back lock
+    driver: mock
+    owners: [bob]
+    properties:
+      locked: {type: boolean}
+    actions: [unlock, lock]
+  - id: light_1
+    type: light
+    room: office
+    name: Desk light
+    driver: mock
+    properties:
+      power: {type: boolean}
+    actions: []
+`
+
+const LOCKS = `middlewares:
+  - id: locks
+    use: approve
+    when: device.type in [door, lock] and method == unlock
+    level: out_of_band_code
+`
+
 describe('runCli approval wiring', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     registryFailure.error = undefined
+    lifecycle().length = 0
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
-  it('rejects an invalid approval section', async () => {
-    const error = await startupError(`${MOCK_DRIVER}approval:
-  rules:
-    - match: { type: door }
-      level: max
-`)
-    expect(error.message).toContain('approval.rules[0].level')
+  /** Starts the CLI; returns what it gave the server and wrote to stderr. */
+  async function startAt(path: string) {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const shutdown = await runCli({ OPENNEST_YAML: path })
+    const options = vi.mocked(createOpenNestServer).mock.lastCall![0]
+    const client = options.client as OpenNestClient
+    const stderr = (): string[] =>
+      withoutProvenance(spy.mock.calls).map(call => call.map(String).join(' '))
+    return { options, client, shutdown, stderr }
+  }
+
+  async function errorAt(path: string): Promise<Error> {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const error = await runCli({ OPENNEST_YAML: path }).catch(e => e)
+    expect(error).toBeInstanceOf(CliConfigError)
     expect(createOpenNestServer).not.toHaveBeenCalled()
-  })
+    return error as Error
+  }
 
-  it('rejects an empty approval section', async () => {
-    const error = await startupError(`${MOCK_DRIVER}approval:\n`)
-    expect(error.message).toContain('approval')
-    expect(createOpenNestServer).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    ['no homeassistant driver', MOCK_DRIVER],
-    ['no token', HA_DRIVER.replace('    token: test-token\n', '')],
-    ['an empty url', HA_DRIVER.replace('http://127.0.0.1:9', "''")],
-  ])('requires the HA driver for the HA channel: %s', async (_, base) => {
-    const error = await startupError(`${base}approval:
-  homeassistant:
-    notify: { default: notify.mobile_app_phone }
-`)
-    expect(error.message).toBe(
-      'approval.homeassistant needs the homeassistant driver (url and token) in drivers',
-    )
-    expect(createOpenNestServer).not.toHaveBeenCalled()
-  })
-
-  it('starts with defaults and no section', async () => {
-    const { options, client, shutdown } = await start(MOCK_DRIVER)
-
-    expect(options.approval).toEqual({ channels: [], inlineWaitMs: 20_000 })
-    expect(createHomeAssistantChannel).not.toHaveBeenCalled()
-    await client.runDsl('door[entrance].unlock()')
-    expect(client.getPendingInteraction()).toMatchObject({
-      type: 'confirmation',
-      approval: { level: 'out_of_band_code' },
-    })
+  /** The stderr lines of a start and shutdown. */
+  async function stderrOf(path: string): Promise<string[]> {
+    const { shutdown, stderr } = await startAt(path)
     await shutdown()
-  })
+    return stderr()
+  }
 
-  it('applies the rules and the inline wait of the inventory', async () => {
-    const { options, client, shutdown } = await start(`${MOCK_DRIVER}approval:
-  inlineWaitSeconds: 5
-  rules:
-    - match: { device: door_1 }
-      level: none
-`)
+  it('requires no approval by default', async () => {
+    const { options, client, shutdown } = await startAt(inventory(MOCK_DRIVER))
 
-    expect(options.approval?.inlineWaitMs).toBe(5000)
+    expect(options.approval).toEqual({
+      channels: [],
+      inlineWaitMs: 20_000,
+      defaultApprovers: [],
+    })
     const result = await client.runDsl('door[entrance].unlock()')
     expect(result.status).toBe('success')
     await shutdown()
   })
 
-  it('builds the HA channel from the homeassistant driver', async () => {
-    const { options, shutdown } = await start(`${HA_DRIVER}approval:
-  homeassistant:
-    notify: { default: notify.mobile_app_phone }
+  it('pauses on the approve rules of middlewares, naming the rule', async () => {
+    const path = withChannels(`${DEVICES}${LOCKS}approval:
+  inlineWaitSeconds: 5
+  defaultApprovers: [alice]
+  channels:
+    phone: { approvers: [alice, bob] }
 `)
+    const { options, client, shutdown } = await startAt(path)
 
-    expect(createHomeAssistantChannel).toHaveBeenCalledExactlyOnceWith({
-      url: 'http://127.0.0.1:9',
-      token: 'test-token',
-      config: {
-        notify: { default: 'notify.mobile_app_phone', owners: {} },
-        codeTtlSeconds: 300,
-        mode: 'code',
-      },
+    expect(options.approval).toMatchObject({
+      inlineWaitMs: 5000,
+      defaultApprovers: ['alice'],
     })
-    expect(options.approval?.channels).toEqual([{ name: 'Home Assistant' }])
-    expect(HAWebSocketClient).not.toHaveBeenCalled()
-    expect(createHAActionSource).not.toHaveBeenCalled()
+    expect(options.approval?.channels.map(channel => channel.name)).toEqual([
+      'phone',
+    ])
+    await client.runDsl('door[entrance].unlock()')
+    expect(client.getPendingInteraction()).toMatchObject({
+      type: 'confirmation',
+      approval: { level: 'out_of_band_code', rule: 'rule:locks' },
+    })
     await shutdown()
   })
 
-  const ACTIONABLE = `${HA_DRIVER}approval:
-  homeassistant:
-    notify: { default: notify.mobile_app_phone }
-    mode: actionable
-`
+  it('checks the routing of the rules against the configured channels', async () => {
+    const path = withChannels(`${DEVICES}middlewares:
+  - use: approve
+    when: device.type == lock
+    level: out_of_band_code
+    to: [zed]
+approval:
+  channels:
+    phone: { approvers: [alice] }
+`)
+    const error = await errorAt(path)
 
-  it('listens for notification actions in actionable mode', async () => {
-    const { options, shutdown } = await start(ACTIONABLE)
+    expect(error.message).toContain(`Invalid middlewares in ${path}`)
+    expect(error.message).toContain('middlewares[0].to')
+    expect(lifecycle()).toEqual(['create phone', 'close phone'])
+  })
 
-    expect(HAWebSocketClient).toHaveBeenCalledExactlyOnceWith({
-      url: 'ws://127.0.0.1:9/api/websocket',
-      token: 'test-token',
-    })
-    const client = actionClient()
-    expect(createHAActionSource).toHaveBeenCalledExactlyOnceWith(client)
-    expect(client.start).toHaveBeenCalledOnce()
-    // The source subscribes from `onReady`, so it must exist before the start.
-    expect(
-      vi.mocked(createHAActionSource).mock.invocationCallOrder[0],
-    ).toBeLessThan(vi.mocked(client.start).mock.invocationCallOrder[0]!)
-    expect(createHomeAssistantChannel).toHaveBeenCalledExactlyOnceWith({
-      url: 'http://127.0.0.1:9',
-      token: 'test-token',
-      config: {
-        notify: { default: 'notify.mobile_app_phone', owners: {} },
-        codeTtlSeconds: 300,
-        mode: 'actionable',
-      },
-      actions: ACTION_SOURCE,
-    })
-    expect(options.approval?.channels).toEqual([{ name: 'Home Assistant' }])
-    expect(client.close).not.toHaveBeenCalled()
+  it('creates the channels in approval.channels order', async () => {
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    pager: {}
+    phone: {}
+`)
+    const { options, shutdown } = await startAt(path)
+
+    expect(options.approval?.channels.map(channel => channel.name)).toEqual([
+      'pager',
+      'phone',
+    ])
     await shutdown()
   })
 
-  it('strips trailing slashes from the websocket url', async () => {
-    const { shutdown } = await start(
-      ACTIONABLE.replace('http://127.0.0.1:9', 'http://127.0.0.1:9//'),
+  it('prints one stderr line per channel, and its warnings', async () => {
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: { approvers: [alice, bob], warning: 'phone warning' }
+    pager: { level: device_signature, answerPath: direct, approvers: [alice, bob] }
+`)
+    const lines = await stderrOf(path)
+
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        'OpenNest approval channel phone (out_of_band_code, relayed) from @acme/approvals',
+        'Approval warning: phone: phone warning',
+        'OpenNest approval channel pager (device_signature, direct) from @acme/approvals',
+      ]),
+    )
+  })
+
+  it('rejects a channel no plugin provides, naming the loaded plugins', async () => {
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    unknown: {}
+`)
+    const error = await errorAt(path)
+
+    expect(error.message).toBe(
+      `Invalid approval section in ${path}: approval.channels.unknown: no plugin provides this approval channel; loaded plugins: @acme/approvals`,
+    )
+  })
+
+  it('says when no plugin is loaded', async () => {
+    const path = inventory(`${MOCK_DRIVER}approval:
+  channels:
+    phone: {}
+`)
+    const error = await errorAt(path)
+
+    expect(error.message).toBe(
+      `Invalid approval section in ${path}: approval.channels.phone: no plugin provides this approval channel; loaded plugins: none`,
+    )
+  })
+
+  it('rejects a configuration of elicitation', async () => {
+    const error = await errorAt(
+      inventory(`${MOCK_DRIVER}approval:
+  channels:
+    elicitation: {}
+`),
     )
 
-    expect(HAWebSocketClient).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ url: 'ws://127.0.0.1:9/api/websocket' }),
-    )
-    await shutdown()
+    expect(error.message).toContain('approval.channels.elicitation: ')
   })
 
-  it('closes the action client on shutdown, once', async () => {
-    const { shutdown } = await start(ACTIONABLE)
+  it('reports a failing factory with the channel path and closes the channels created', async () => {
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: {}
+    pager: { fail: 'pager needs a number' }
+`)
+    const error = await errorAt(path)
 
+    expect(error.message).toBe(
+      `Invalid approval section in ${path}: approval.channels.pager: pager needs a number`,
+    )
+    expect(lifecycle()).toEqual(['create phone', 'close phone'])
+  })
+
+  it('reports the removed keys of the approval section', async () => {
+    const path = inventory(`${MOCK_DRIVER}approval:
+  rules:
+    - match: { type: door }
+      level: out_of_band_code
+`)
+    const error = await errorAt(path)
+
+    expect(error.message).toMatch(
+      new RegExp(
+        `^Invalid approval section in ${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: approval\\.rules: removed`,
+      ),
+    )
+  })
+
+  it('starts the channels once the devices are ready, and closes them on shutdown, once', async () => {
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: {}
+    pager: {}
+`)
+    const { shutdown } = await startAt(path)
+
+    expect(lifecycle()).toEqual([
+      'create phone',
+      'create pager',
+      'whenReady',
+      'start phone',
+      'start pager',
+    ])
     await Promise.all([shutdown(), shutdown()])
-
-    expect(actionClient().close).toHaveBeenCalledOnce()
+    expect(lifecycle().filter(event => event.startsWith('close'))).toEqual([
+      'close phone',
+      'close pager',
+    ])
   })
 
-  it('closes the action client even when the devices fail to close', async () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const { client, shutdown } = await start(ACTIONABLE)
+  it('starts no channel when the devices fail to initialize, and closes them', async () => {
+    registryFailure.error = new Error('unreachable')
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: {}
+`)
+    const error = await errorAt(path)
+
+    expect(error.message).toContain('unreachable')
+    expect(lifecycle()).toEqual(['create phone', 'whenReady', 'close phone'])
+  })
+
+  it('closes the channels even when the devices fail to close', async () => {
+    const path = withChannels(`${DEVICES}approval:
+  channels:
+    phone: {}
+`)
+    const { client, shutdown, stderr } = await startAt(path)
     vi.spyOn(client, 'close').mockRejectedValue(new Error('stuck'))
 
     await shutdown()
 
-    expect(actionClient().close).toHaveBeenCalledOnce()
-    expect(withoutProvenance(error.mock.calls)).toEqual([
-      ['Failed to close devices: stuck'],
-    ])
-    error.mockRestore()
+    expect(lifecycle()).toContain('close phone')
+    expect(stderr()).toContain('Failed to close devices: stuck')
   })
 
-  it('opens no action client when the devices fail to initialize', async () => {
-    registryFailure.error = new Error('unreachable')
+  it('creates the Home Assistant channel of the plugin', async () => {
+    const path = inventory(`${HA_DRIVER}approval:
+  channels:
+    homeassistant:
+      approvers: { alice: notify.mobile_app_alice }
+`)
+    const { options, shutdown, stderr } = await startAt(path)
 
-    const error = await startupError(ACTIONABLE)
+    expect(options.approval?.channels.map(channel => channel.name)).toEqual([
+      'homeassistant',
+    ])
+    expect(stderr()).toContain(
+      'OpenNest approval channel homeassistant (out_of_band_code, relayed) from @opennest/plugin-homeassistant',
+    )
+    expect(stderr().join('\n')).not.toContain('test-token')
+    expect(stderr().join('\n')).not.toContain('notify.mobile_app_alice')
+    await shutdown()
+  })
 
-    expect(error.message).toContain('unreachable')
-    expect(HAWebSocketClient).not.toHaveBeenCalled()
+  it('reports a Home Assistant channel without the homeassistant driver', async () => {
+    const path =
+      inventory(`${HA_DRIVER.replace('    token: test-token\n', '')}approval:
+  channels:
+    homeassistant:
+      approvers: { alice: notify.mobile_app_alice }
+`)
+    const error = await errorAt(path)
+
+    expect(error.message).toBe(
+      `Invalid approval section in ${path}: approval.channels.homeassistant needs the homeassistant driver (url and token) in drivers`,
+    )
+  })
+})
+
+describe('runCli startup diagnostics', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    registryFailure.error = undefined
+  })
+
+  /** Starts the CLI and returns everything it wrote to stderr. */
+  async function stderrOf(path: string): Promise<string[]> {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const shutdown = await runCli({ OPENNEST_YAML: path })
+      await shutdown()
+      return withoutProvenance(error.mock.calls)
+        .map(call => call.map(String).join(' '))
+        .filter(
+          line =>
+            !line.startsWith('OpenNest rule ') &&
+            !line.startsWith('OpenNest approval channel '),
+        )
+    } finally {
+      error.mockRestore()
+    }
+  }
+
+  const NOTICE_DOOR =
+    'OpenNest notice: door_1 (door) has no approve rule: the agent can operate it with its own confirmation.'
+  const NOTICE_LOCK =
+    'OpenNest notice: lock_1 (lock) has no approve rule: the agent can operate it with its own confirmation.'
+
+  describe('notice', () => {
+    it('names the devices of a watched type no approve rule covers', async () => {
+      expect(await stderrOf(inventory(DEVICES))).toEqual([
+        NOTICE_DOOR,
+        NOTICE_LOCK,
+      ])
+    })
+
+    it('is silent for a device an approve rule covers on one write', async () => {
+      const lines = await stderrOf(
+        withChannels(`${DEVICES}middlewares:
+  - use: approve
+    when: device.id == lock_1 and method == unlock
+    level: out_of_band_code
+approval:
+  channels:
+    phone: { approvers: [bob] }
+`),
+      )
+      expect(lines).toEqual([NOTICE_DOOR])
+    })
+
+    it('still names a device whose rules all have level none', async () => {
+      const lines = await stderrOf(
+        inventory(`${DEVICES}middlewares:
+  - use: approve
+    when: device.type == lock
+    level: none
+`),
+      )
+      expect(lines).toEqual([NOTICE_DOOR, NOTICE_LOCK])
+    })
+
+    it('never names a device of another type', async () => {
+      const lines = await stderrOf(
+        inventory(MOCK_DRIVER.replace('type: door', 'type: light')),
+      )
+      expect(lines).toEqual([])
+    })
+  })
+
+  describe('warnings', () => {
+    /** The stderr lines other than the notices. */
+    async function warningsOf(path: string): Promise<string[]> {
+      return (await stderrOf(path)).filter(
+        line => !line.startsWith('OpenNest notice: '),
+      )
+    }
+
+    it('warns once per owner a channel cannot reach', async () => {
+      const lines = await warningsOf(
+        withChannels(`${DEVICES}${LOCKS}approval:
+  channels:
+    phone: { approvers: [alice] }
+`),
+      )
+      expect(lines).toEqual([
+        'Approval warning: owner "bob" of sensitive devices door_1, lock_1 has no entry in approval.channels.phone.approvers: approvals for these devices cannot be sent to them.',
+      ])
+    })
+
+    it('counts every channel able to carry the approval', async () => {
+      const lines = await warningsOf(
+        withChannels(`${DEVICES}${LOCKS}approval:
+  channels:
+    phone: { approvers: [alice] }
+    pager: { approvers: [bob] }
+`),
+      )
+      expect(lines).toEqual([])
+    })
+
+    it('warns about covered devices nobody owns when defaultApprovers is not set', async () => {
+      const lines = await warningsOf(
+        withChannels(`${DEVICES}middlewares:
+  - use: approve
+    when: device.type == light
+    level: out_of_band_code
+approval:
+  channels:
+    phone: { approvers: [alice] }
+`),
+      )
+      expect(lines).toEqual([
+        'Approval warning: sensitive device light_1 has no owners and approval.defaultApprovers is not set: approvals for it cannot be sent.',
+      ])
+    })
+
+    it('warns about a default approver no channel reaches', async () => {
+      const lines = await warningsOf(
+        withChannels(`${DEVICES}approval:
+  defaultApprovers: [alice, zed]
+  channels:
+    phone: { approvers: [alice] }
+`),
+      )
+      expect(lines).toEqual([
+        'Approval warning: default approver "zed" is not reachable by any approval channel.',
+      ])
+    })
+
+    it('leaves out the devices a level none rule exempts', async () => {
+      const lines = await warningsOf(
+        withChannels(`${DEVICES}middlewares:
+  - use: approve
+    when: device.type == lock
+    level: none
+${LOCKS.replace('middlewares:\n', '')}approval:
+  channels:
+    phone: { approvers: [alice] }
+`),
+      )
+      expect(lines).toEqual([
+        'Approval warning: owner "bob" of sensitive device door_1 has no entry in approval.channels.phone.approvers: approvals for this device cannot be sent to them.',
+      ])
+    })
+
+    it('warns when covered devices need more than elicitation and no channel is configured', async () => {
+      expect(await warningsOf(inventory(`${DEVICES}${LOCKS}`))).toEqual([
+        'Approval warning: 2 sensitive devices, no approval channel: their writes will be refused.',
+      ])
+    })
+
+    it('uses the singular for one device', async () => {
+      const lines = await warningsOf(
+        inventory(`${DEVICES}middlewares:
+  - use: approve
+    when: device.type == lock
+    level: out_of_band_code
+`),
+      )
+      expect(lines).toEqual([
+        'Approval warning: 1 sensitive device, no approval channel: its writes will be refused.',
+      ])
+    })
+
+    it('says nothing when every covered device can be reached', async () => {
+      const lines = await warningsOf(
+        withChannels(`${DEVICES}${LOCKS}approval:
+  channels:
+    phone: { approvers: [alice, bob] }
+`),
+      )
+      expect(lines).toEqual([])
+    })
   })
 })
 
@@ -551,157 +888,6 @@ describe('toDeviceEntries', () => {
       actions: ['dim'],
     })
     expect(entries[2]).not.toHaveProperty('capabilities')
-  })
-})
-
-describe('runCli startup diagnostics', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    registryFailure.error = undefined
-  })
-
-  /** Starts the CLI and returns everything it wrote to stderr. */
-  async function stderrOf(content: string): Promise<string[]> {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const shutdown = await runCli({ OPENNEST_YAML: inventory(content) })
-      await shutdown()
-      return withoutProvenance(error.mock.calls).map(call =>
-        call.map(String).join(' '),
-      )
-    } finally {
-      error.mockRestore()
-    }
-  }
-
-  const OWNED = `plugins: ['${HA_PLUGIN}']
-drivers:
-  homeassistant:
-    url: http://127.0.0.1:9
-    token: secret-token-value
-  mock: {}
-rooms: [entrance, office]
-devices:
-  - id: door_1
-    type: door
-    room: entrance
-    name: Front door
-    driver: mock
-    owners: [alice, bob]
-    properties: {}
-    actions: [unlock, lock]
-  - id: lock_1
-    type: lock
-    room: entrance
-    name: Back lock
-    driver: mock
-    owners: [bob]
-    properties: {}
-    actions: [unlock, lock]
-  - id: light_1
-    type: light
-    room: office
-    name: Desk light
-    driver: mock
-    owners: [carol]
-    properties: {}
-    actions: [toggle]
-`
-
-  it('warns once per owner of a sensitive device that has no notify target', async () => {
-    const lines = await stderrOf(`${OWNED}approval:
-  homeassistant:
-    notify:
-      default: notify.mobile_app_phone
-      owners:
-        alice: notify.mobile_app_alice
-`)
-
-    expect(lines).toEqual([
-      'Approval warning: owner "bob" of sensitive devices door_1, lock_1 has no entry in approval.homeassistant.notify.owners: approvals for these devices cannot be sent to them.',
-    ])
-    expect(lines.join('\n')).not.toContain('secret-token-value')
-  })
-
-  it('warns about sensitive devices nobody owns when there is no default target', async () => {
-    const lines = await stderrOf(`${HA_DRIVER}approval:
-  homeassistant:
-    notify:
-      owners:
-        alice: notify.mobile_app_alice
-`)
-
-    expect(lines).toEqual([
-      'Approval warning: sensitive device door_1 has no owners and approval.homeassistant.notify.default is not set: approvals for it cannot be sent.',
-    ])
-  })
-
-  it('counts an owner that a rule makes sensitive', async () => {
-    const lines = await stderrOf(`${OWNED}approval:
-  rules:
-    - match: { device: light_1 }
-      level: out_of_band_code
-  homeassistant:
-    notify:
-      owners:
-        alice: notify.mobile_app_alice
-        bob: notify.mobile_app_bob
-`)
-
-    expect(lines).toEqual([
-      'Approval warning: owner "carol" of sensitive device light_1 has no entry in approval.homeassistant.notify.owners: approvals for this device cannot be sent to them.',
-    ])
-  })
-
-  it('ignores devices a rule exempts', async () => {
-    const lines = await stderrOf(`${OWNED}approval:
-  rules:
-    - match: { type: lock }
-      level: none
-  homeassistant:
-    notify:
-      owners:
-        alice: notify.mobile_app_alice
-`)
-
-    expect(lines).toEqual([
-      'Approval warning: owner "bob" of sensitive device door_1 has no entry in approval.homeassistant.notify.owners: approvals for this device cannot be sent to them.',
-    ])
-  })
-
-  it('warns when sensitive devices exist but no approval channel is configured', async () => {
-    const lines = await stderrOf(OWNED)
-
-    expect(lines).toEqual([
-      'Approval warning: 2 sensitive devices, no approval channel: their writes will be refused.',
-    ])
-    expect(lines.join('\n')).not.toContain('secret-token-value')
-  })
-
-  it('uses the singular for one sensitive device', async () => {
-    expect(await stderrOf(MOCK_DRIVER)).toEqual([
-      'Approval warning: 1 sensitive device, no approval channel: its writes will be refused.',
-    ])
-  })
-
-  it('says nothing when every sensitive device can be reached', async () => {
-    expect(
-      await stderrOf(`${OWNED}approval:
-  homeassistant:
-    notify:
-      owners:
-        alice: notify.mobile_app_alice
-        bob: notify.mobile_app_bob
-`),
-    ).toEqual([])
-  })
-
-  it('says nothing without sensitive devices', async () => {
-    expect(
-      await stderrOf(`${MOCK_DRIVER}approval:
-  defaults: false
-`),
-    ).toEqual([])
   })
 })
 

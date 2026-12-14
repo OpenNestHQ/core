@@ -53,7 +53,7 @@ export function factsFor(action: PlannedAction, clock: Clock): Facts {
         ...base,
         action: 'set',
         property: action.property,
-        value: normalize(action.value),
+        ...valueOf(action.value),
         args: new Map(),
       }
     case 'increment_property':
@@ -61,7 +61,7 @@ export function factsFor(action: PlannedAction, clock: Clock): Facts {
         ...base,
         action: 'increment',
         property: action.property,
-        value: normalize(action.value),
+        ...valueOf(action.value),
         args: new Map(),
       }
     case 'read_property':
@@ -84,6 +84,14 @@ export function factsFor(action: PlannedAction, clock: Clock): Facts {
         ),
       }
   }
+}
+
+/**
+ * The `value` fact. A write probed without a value (e.g. the startup notice of
+ * an application) has none: every condition on `value` is then false.
+ */
+function valueOf(value: Value | undefined): { value?: number | string } {
+  return value === undefined ? {} : { value: normalize(value) }
 }
 
 /** Numbers stay numbers; power, string and identifier values become their text. */

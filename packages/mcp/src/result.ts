@@ -82,6 +82,8 @@ export interface ApprovalReceipt {
   status: 'approved'
   channel: string
   method: ApprovalMethod | 'elicitation'
+  /** The rule that required the approval (`rule:<id>`), when one did. */
+  rule?: string
 }
 
 export interface ToolError {
@@ -257,9 +259,7 @@ export function toToolResult(
 
   // `executed` is the whole session history; keep only this program's tail.
   const executed = result.executed.slice(options?.executedFrom ?? 0)
-  const adjustments = (options?.adjustments ?? []).filter(adjustment =>
-    wasWritten(executed, adjustment),
-  )
+  const adjustments = writtenAdjustments(executed, options?.adjustments ?? [])
 
   if (result.status === 'error' || result.errors.length > 0) {
     const message = result.errors.map(error => error.message).join('; ')
@@ -286,8 +286,17 @@ export function toToolResult(
   }
 }
 
-// A rewrite is reported only when the value it produced was really written
-// (the same device, property and value appear among the executed changes).
+/**
+ * The rewrites whose value was really written: the same device, property and
+ * value appear among the executed changes.
+ */
+export function writtenAdjustments(
+  executed: RunResult['executed'],
+  adjustments: readonly Adjustment[],
+): Adjustment[] {
+  return adjustments.filter(adjustment => wasWritten(executed, adjustment))
+}
+
 function wasWritten(
   executed: RunResult['executed'],
   adjustment: Adjustment,
