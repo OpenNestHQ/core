@@ -21,6 +21,7 @@ export {
   HADriver,
   STATE_CACHE_TTL_MS,
   EVENT_VERIFY_TIMEOUT_MS,
+  READY_TIMEOUT_MS,
 } from './homeassistant.js'
 export { validateDeviceBindings } from './ha/validate.js'
 export { HAWsAuthError } from './ha/ws.js'

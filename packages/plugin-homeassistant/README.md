@@ -26,6 +26,8 @@ const registry = await DeviceRegistry.load('./inventory.yaml')
 await registry.whenReady() // websocket connected and authenticated
 ```
 
+`whenReady()` waits at most `READY_TIMEOUT_MS` (15 s): if Home Assistant cannot be reached by then, it rejects with `Home Assistant is not reachable at <url> after 15 s: ...` (a refused token rejects right away). The client keeps retrying in the background until `close()`.
+
 Or pass the plugin in code, without the `plugins:` entry:
 
 ```ts
