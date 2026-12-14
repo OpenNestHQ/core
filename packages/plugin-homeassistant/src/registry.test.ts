@@ -180,3 +180,26 @@ devices:
     expect(registry.getDriverSchemas()['homeassistant']).toBe(HA_CONFIG_SCHEMA)
   })
 })
+
+describe('HA approval channel from the registry', () => {
+  it('provides the homeassistant approval channel', () => {
+    const registry = build(`
+drivers:
+  homeassistant:
+    url: http://ha.local:8123
+    token: test-token
+rooms: [living_room]
+devices: []
+`)
+
+    const factory = registry.getApprovalChannelFactories().get('homeassistant')
+
+    expect(factory?.plugin).toBe('@opennest/plugin-homeassistant')
+    const instance = factory!.entry.create({
+      config: { approvers: { alice: 'notify.mobile_app_alice' } },
+      inventory: registry.getInventory(),
+    })
+    expect(instance.channel.name).toBe('homeassistant')
+    expect(instance.approvers).toEqual(['alice'])
+  })
+})
