@@ -12,6 +12,7 @@ export { setRule } from './catalog/set.js'
 export { confirmRule } from './catalog/confirm.js'
 export { askRule } from './catalog/ask.js'
 export type {
+  AskRuleApproval,
   AskRuleConfig,
   AskRuleScope,
   AskChoiceQuestion,
@@ -26,3 +27,6 @@ export type { Adjustment } from './adjustments.js'
 export { parseRules } from './section.js'
 export type { Rules, RulesOptions, RuleSummary } from './section.js'
 export { RulesConfigError } from './errors.js'
+export { parseApprovalSection } from './approval/section.js'
+export type { ApprovalSection } from './approval/section.js'
+export type { ApprovalChannelInfo, ApproveLevel } from './approval/policy.js'

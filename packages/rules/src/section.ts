@@ -1,4 +1,7 @@
-import type { Middleware } from '@opennest/vm'
+import type { ApprovalRoute } from '@opennest/lang-core'
+import { ASSURANCE_LEVELS } from '@opennest/lang-core'
+import type { ApprovalNeed, Middleware, PlannedAction } from '@opennest/vm'
+import { createApprovalMiddleware } from '@opennest/vm'
 import { RulesConfigError } from './errors.js'
 import { RuleSyntaxError, parseCondition } from './condition/parser.js'
 import type { Condition } from './condition/ast.js'
@@ -14,7 +17,21 @@ import type { ClampConfig } from './catalog/clamp.js'
 import { setRule } from './catalog/set.js'
 import { confirmRule } from './catalog/confirm.js'
 import { askRule } from './catalog/ask.js'
-import type { AskRuleConfig, AskRuleScope } from './catalog/ask.js'
+import type {
+  AskRuleApproval,
+  AskRuleConfig,
+  AskRuleScope,
+} from './catalog/ask.js'
+import {
+  APPROVE_LEVELS,
+  approvalNeedFor,
+  checkRoute,
+} from './approval/policy.js'
+import type {
+  ApprovalChannelInfo,
+  ApproveLevel,
+  ApproveRule,
+} from './approval/policy.js'
 
 export interface RulesOptions {
   /** IANA time zone for `time`, `weekday` and `date`. Default: the machine's. */
@@ -23,6 +40,12 @@ export interface RulesOptions {
   now?: (() => Date) | undefined
   /** Where `{ env: NAME }` secrets are read. Default: `process.env`. */
   env?: Record<string, string | undefined> | undefined
+  /**
+   * The approval runtime of the application: the configured channels (list
+   * `elicitation` when the application offers it). Without it, `approve`
+   * entries and `ask` `approval` are startup errors.
+   */
+  approval?: { channels: ApprovalChannelInfo[] } | undefined
 }
 
 export interface RuleSummary {
@@ -37,13 +60,20 @@ export interface Rules {
   summaries: RuleSummary[]
   /** Returns the rewrites made during `programId` not taken yet. */
   takeAdjustments(programId: string): Adjustment[]
+  /**
+   * What an action needs according to the `approve` entries, or `false`.
+   * Present only when `options.approval` was given.
+   */
+  approvalNeed?: (action: PlannedAction) => ApprovalNeed | false
 }
 
-const USES = ['block', 'clamp', 'set', 'confirm', 'ask'] as const
+const USES = ['block', 'clamp', 'set', 'confirm', 'ask', 'approve'] as const
 type Use = (typeof USES)[number]
 
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/
 const DEFAULT_MISMATCH: Outcome = { block: 'wrong answer' }
+const NEEDS_RUNTIME =
+  'needs the approval runtime (no approval channels in this application)'
 
 type Obj = Record<string, unknown>
 
@@ -78,6 +108,10 @@ export function parseRules(
     }
     throw error
   }
+  const approveRules: ApproveRule[] = []
+  if (options.approval !== undefined) {
+    rules.approvalNeed = approvalNeedFor(approveRules, clock)
+  }
   if (section === undefined || section === null) return rules
   if (!Array.isArray(section)) {
     throw new RulesConfigError(
@@ -108,14 +142,28 @@ export function parseRules(
         ? {}
         : { when: compileWhen(whenText, `${path}.when`) }),
     }
-    const middleware = build(use, base, entry, path, env)
-    rules.middleware.push(middleware)
+    if (use === 'approve') {
+      approveRules.push(readApprove(base, entry, path, options.approval))
+    } else {
+      rules.middleware.push(build(use, base, entry, path, env, options))
+    }
     rules.summaries.push({
       name,
       use,
       ...(whenText === undefined ? {} : { when: whenText }),
     })
   })
+  if (
+    rules.approvalNeed !== undefined &&
+    approveRules.some(rule => rule.level !== 'none')
+  ) {
+    rules.middleware.push(
+      createApprovalMiddleware({
+        requireApproval: rules.approvalNeed,
+        name: 'rule:approval',
+      }),
+    )
+  }
   return rules
 }
 
@@ -190,11 +238,12 @@ function checkKeys(value: Obj, allowed: readonly string[], path: string): void {
 }
 
 function build(
-  use: Use,
+  use: Exclude<Use, 'approve'>,
   base: RuleBase,
   entry: Obj,
   path: string,
   env: Record<string, string | undefined>,
+  options: RulesOptions,
 ): Middleware {
   const common = ['use', 'id', 'when']
   switch (use) {
@@ -251,9 +300,121 @@ function build(
         message: readTemplate(config['message'], `${path}.config.message`),
       })
     }
-    case 'ask':
-      return askRule(base, readAsk(base, entry, path, env))
+    case 'ask': {
+      const config = readAsk(base, entry, path, env)
+      const approval = readAskApproval(entry, path, options.approval)
+      return askRule(
+        base,
+        approval === undefined ? config : { ...config, approval },
+      )
+    }
   }
+}
+
+/** `use: approve`: `level` (required), `via`, `to`; routing checked against the channels. */
+function readApprove(
+  base: RuleBase,
+  entry: Obj,
+  path: string,
+  runtime: RulesOptions['approval'],
+): ApproveRule {
+  checkKeys(entry, ['use', 'id', 'when', 'level', 'via', 'to'], path)
+  const level = readLevel(entry['level'], `${path}.level`, APPROVE_LEVELS)
+  const route = readRoute(entry, path)
+  if (runtime === undefined) throw new RulesConfigError(path, NEEDS_RUNTIME)
+  checkRoute(
+    { path, level, ...(route === undefined ? {} : { route }) },
+    runtime.channels,
+  )
+  return {
+    name: base.name,
+    level,
+    ...(base.when === undefined ? {} : { when: base.when }),
+    ...(route === undefined ? {} : { route }),
+  }
+}
+
+/** `approval: { level, secret? }` on an `ask`, with `via` / `to` only alongside it. */
+function readAskApproval(
+  entry: Obj,
+  path: string,
+  runtime: RulesOptions['approval'],
+): AskRuleApproval | undefined {
+  if (entry['approval'] === undefined) {
+    rejectKeys(entry, ['via', 'to'], path, 'only together with "approval"')
+    return undefined
+  }
+  const aPath = `${path}.approval`
+  const raw = requireObject(entry['approval'], aPath)
+  checkKeys(raw, ['level', 'secret'], aPath)
+  if (raw['level'] === 'none') {
+    throw new RulesConfigError(
+      `${aPath}.level`,
+      'none is not allowed here (omit "approval" instead)',
+    )
+  }
+  const level = readLevel(raw['level'], `${aPath}.level`, ASSURANCE_LEVELS)
+  const secret = raw['secret']
+  if (secret !== undefined && typeof secret !== 'boolean') {
+    throw new RulesConfigError(
+      `${aPath}.secret`,
+      `must be true or false, got ${describe(secret)}`,
+    )
+  }
+  const route = readRoute(entry, path)
+  if (runtime === undefined) throw new RulesConfigError(aPath, NEEDS_RUNTIME)
+  checkRoute(
+    {
+      path,
+      level,
+      ...(secret === true ? { secretPath: `${aPath}.secret` } : {}),
+      ...(route === undefined ? {} : { route }),
+    },
+    runtime.channels,
+  )
+  return {
+    level,
+    ...(secret === undefined ? {} : { secret }),
+    ...(route === undefined ? {} : { route }),
+  }
+}
+
+function readLevel<L extends ApproveLevel>(
+  value: unknown,
+  path: string,
+  allowed: readonly L[],
+): L {
+  if (value === undefined) throw new RulesConfigError(path, 'is required')
+  if (!(allowed as readonly unknown[]).includes(value)) {
+    throw new RulesConfigError(path, `must be one of ${allowed.join(', ')}`)
+  }
+  return value as L
+}
+
+/** `via` (channel names) and `to` (approvers): a string or a non-empty list of non-empty strings. */
+function readRoute(entry: Obj, path: string): ApprovalRoute | undefined {
+  const via = readNames(entry['via'], `${path}.via`)
+  const to = readNames(entry['to'], `${path}.to`)
+  if (via === undefined && to === undefined) return undefined
+  return {
+    ...(via === undefined ? {} : { channels: via }),
+    ...(to === undefined ? {} : { approvers: to }),
+  }
+}
+
+function readNames(value: unknown, path: string): string[] | undefined {
+  if (value === undefined) return undefined
+  const list: unknown[] = Array.isArray(value) ? value : [value]
+  if (list.length === 0) throw new RulesConfigError(path, 'must not be empty')
+  return list.map((name, index) => {
+    if (typeof name !== 'string' || name === '') {
+      throw new RulesConfigError(
+        Array.isArray(value) ? `${path}[${index}]` : path,
+        'must be a non-empty string',
+      )
+    }
+    return name
+  })
 }
 
 function requireConfig(entry: Obj, path: string, keys: string[]): Obj {
@@ -360,7 +521,18 @@ function readAsk(
 ): AskRuleConfig {
   checkKeys(
     entry,
-    ['use', 'id', 'when', 'question', 'then', 'expect', 'onMismatch'],
+    [
+      'use',
+      'id',
+      'when',
+      'question',
+      'then',
+      'expect',
+      'onMismatch',
+      'approval',
+      'via',
+      'to',
+    ],
     path,
   )
   if (entry['question'] === undefined) {
