@@ -11,7 +11,10 @@ import { PluginLoadError } from './plugins/errors.js'
 import { unknownDriverMessage } from './plugins/hints.js'
 import { loadPluginEntries } from './plugins/load.js'
 import type { SkippedCandidate } from './plugins/resolve.js'
-import type { OpenNestPlugin } from './plugins/types.js'
+import type {
+  ApprovalChannelPluginEntry,
+  OpenNestPlugin,
+} from './plugins/types.js'
 
 export interface DeviceRegistryOptions {
   plugins?: readonly OpenNestPlugin[]
@@ -29,6 +32,12 @@ export interface PluginProvenance {
   version?: string
   // Candidates found but skipped (version, trust); empty for code plugins.
   skipped: SkippedCandidate[]
+}
+
+// An approval channel provided by a plugin.
+export interface ApprovalChannelFactory {
+  entry: ApprovalChannelPluginEntry
+  plugin: string
 }
 
 const BUILT_IN = 'built-in'
@@ -68,6 +77,7 @@ export class DeviceRegistry {
   private initPromises: Promise<void>[] = []
   private readonly available: Map<string, DriverSource>
   private provenance: PluginProvenance[]
+  private readonly approvalChannels: Map<string, ApprovalChannelFactory>
 
   // Reads the inventory at `path` (relative paths are resolved against the
   // current directory), then imports its `plugins:` entries from the YAML
@@ -107,6 +117,7 @@ export class DeviceRegistry {
   constructor(inventory: InventoryYaml, options: DeviceRegistryOptions = {}) {
     this.inventory = inventory
     this.available = buildDriverTable(options.plugins ?? [])
+    this.approvalChannels = buildApprovalChannelTable(options.plugins ?? [])
     this.provenance = codeProvenance(options.plugins ?? [])
     try {
       this.initDrivers(inventory)
@@ -140,6 +151,12 @@ export class DeviceRegistry {
       if (configSchema !== undefined) schemas[name] = configSchema
     }
     return schemas
+  }
+
+  // The approval channels provided by plugins, in plugin order (code plugins
+  // first, then inventory plugins), with the name of the plugin providing each.
+  getApprovalChannelFactories(): Map<string, ApprovalChannelFactory> {
+    return new Map(this.approvalChannels)
   }
 
   // The plugins of this registry: those passed in code first, then those
@@ -254,6 +271,25 @@ function buildDriverTable(
         ...(configSchema !== undefined ? { configSchema } : {}),
         source: plugin.name,
       })
+    }
+  }
+  return table
+}
+
+function buildApprovalChannelTable(
+  plugins: readonly OpenNestPlugin[],
+): Map<string, ApprovalChannelFactory> {
+  const table = new Map<string, ApprovalChannelFactory>()
+  for (const value of new Set(plugins)) {
+    const plugin = assertPlugin(value, 'options.plugins')
+    for (const entry of plugin.approvalChannels ?? []) {
+      const existing = table.get(entry.name)
+      if (existing) {
+        throw new PluginLoadError(
+          `approval channel "${entry.name}" is provided by both ${existing.plugin} and ${plugin.name}`,
+        )
+      }
+      table.set(entry.name, { entry, plugin: plugin.name })
     }
   }
   return table

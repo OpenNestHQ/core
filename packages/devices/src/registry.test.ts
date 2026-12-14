@@ -685,6 +685,48 @@ devices: []
     })
   })
 
+  describe('approval channel factories', () => {
+    const create = () => ({
+      channel: {} as never,
+      approvers: [],
+    })
+    const channelPlugin = (name: string, channels: unknown[]) =>
+      ({ apiVersion: 1, name, approvalChannels: channels }) as never
+
+    it('lists the factories by name with their plugin', () => {
+      const registry = new DeviceRegistry(inventoryWith('mock'), {
+        plugins: [channelPlugin('@acme/push', [{ name: 'push', create }])],
+      })
+      const factories = registry.getApprovalChannelFactories()
+      expect(factories.get('push')?.plugin).toBe('@acme/push')
+      expect(factories.get('push')?.entry.name).toBe('push')
+      expect(registry.getApprovalChannelFactories()).not.toBe(factories)
+    })
+
+    it('rejects two plugins providing the same channel', () => {
+      expect(
+        () =>
+          new DeviceRegistry(inventoryWith('mock'), {
+            plugins: [
+              channelPlugin('@acme/a', [{ name: 'push', create }]),
+              channelPlugin('@acme/b', [{ name: 'push', create }]),
+            ],
+          }),
+      ).toThrow(/"push".*@acme\/a.*@acme\/b/)
+    })
+
+    it('rejects the reserved name elicitation', () => {
+      expect(
+        () =>
+          new DeviceRegistry(inventoryWith('mock'), {
+            plugins: [
+              channelPlugin('@acme/a', [{ name: 'elicitation', create }]),
+            ],
+          }),
+      ).toThrow(PluginLoadError)
+    })
+  })
+
   describe('plugin provenance', () => {
     function installPlugin(base: string, version: string): string {
       const dir = join(tempDir, base, 'node_modules', 'acme-file')
