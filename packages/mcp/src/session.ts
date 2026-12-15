@@ -9,6 +9,7 @@ import { isAskContext } from '@opennest/vm'
 import type { AskContext, MissingParameter } from '@opennest/vm'
 import { toMissingParameterSummary, toSuggestionPrompt } from './result.js'
 import type {
+  ApprovalPrompt,
   InteractionChoice,
   InteractionPrompt,
   MissingParameterSummary,
@@ -35,6 +36,8 @@ export interface SessionSummary {
   /** At most the last `HISTORY_TAIL_LENGTH` history entries. */
   historyTail: SessionHistoryEntry[]
   pendingInteraction: InteractionPrompt | null
+  /** Where the user must approve; `pendingInteraction` is then `null`. */
+  pendingApproval?: ApprovalPrompt
   /** Open follow-up suggestions; omitted when there are none. */
   suggestions?: SuggestionPrompt[]
 }

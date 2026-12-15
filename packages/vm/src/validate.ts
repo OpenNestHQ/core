@@ -16,6 +16,7 @@ import type { Device, Session, VMError } from './types.js'
 import type { ResolutionIntent } from './types.js'
 import { createSession } from './state.js'
 import { resolveDevices } from './resolver.js'
+import { checkIncrementValue, checkPropertyValue } from './property-values.js'
 import type { CollectionModifier } from '@opennest/lang-core'
 
 interface ShadowVar {
@@ -141,6 +142,44 @@ function checkCapability(
   return error(stmt, ex.details)
 }
 
+/**
+ * Checks the value written by an assignment or increment against the type the
+ * target devices declare. A batch (`@all`) writes every candidate, so one
+ * rejection is an error. For a selection still to be made (ambiguous selector,
+ * `@oneof`), it is reported only when no candidate accepts the value; the
+ * chosen device is checked again at execution time.
+ */
+function checkWrittenValue(
+  stmt: Assignment | Increment,
+  property: string,
+  devices: Device[],
+  shadowVars: Map<string, ShadowVar>,
+  itRef: Device | null,
+): VMError | null {
+  const tempSession = makeTempSession(shadowVars, itRef)
+  const resolution = resolveDevices(stmt.path, devices, tempSession, {
+    kind: 'property',
+    name: property,
+  })
+  const candidates = resolution.devices
+  if (candidates.length === 0) return null
+
+  const check =
+    stmt.kind === 'assignment' ? checkPropertyValue : checkIncrementValue
+  const messages: string[] = []
+  for (const device of candidates) {
+    const result = check(device, property, stmt.value)
+    if (!result.ok) messages.push(result.message)
+  }
+  const first = messages[0]
+  if (first === undefined) return null
+  const batch = !resolution.ambiguous
+  if (batch || messages.length === candidates.length) {
+    return error(stmt, first)
+  }
+  return null
+}
+
 function updateItRef(
   deviceType: string,
   selectors: Selector[],
@@ -221,6 +260,18 @@ function validateDevicePath(
     )
     if (capErr) {
       return { errors: [capErr], newItRef: itRef }
+    }
+    if (stmt.kind === 'assignment' || stmt.kind === 'increment') {
+      const valueErr = checkWrittenValue(
+        stmt,
+        intent.name,
+        devices,
+        shadowVars,
+        itRef,
+      )
+      if (valueErr) {
+        return { errors: [valueErr], newItRef: itRef }
+      }
     }
   }
 

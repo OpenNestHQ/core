@@ -4,6 +4,7 @@ import type {
   RunResult,
   UserInteraction,
 } from '@opennest/sdk'
+import type { Adjustment } from '@opennest/rules'
 import { toInteractionPrompt, toToolResult } from './result.js'
 
 type Statement = ExecutedStatementSummary['statement']
@@ -114,6 +115,20 @@ const allInteractions: UserInteraction[] = [
 ]
 
 describe('toInteractionPrompt', () => {
+  it('never projects an interaction that requires a human approval', () => {
+    expect(
+      toInteractionPrompt({
+        id: 'approval_1',
+        type: 'confirmation',
+        message: 'Unlock Front door?',
+        approval: {
+          level: 'out_of_band_code',
+          subject: { kind: 'actions', actions: [] },
+        },
+      }),
+    ).toBeNull()
+  })
+
   it('maps device_selection devices to choices with preserved ids', () => {
     const prompt = toInteractionPrompt(deviceSelectionInteraction)
 
@@ -366,6 +381,85 @@ describe('toToolResult', () => {
         code: 'unsupported_interaction_type',
         message: 'Unsupported interaction type: signature',
       },
+    })
+  })
+
+  describe('adjustments', () => {
+    function withPower(newValue: unknown): ExecutedStatementSummary[] {
+      return [
+        {
+          ...executed[0]!,
+          changes: [
+            {
+              deviceId: 'tv_living_room',
+              property: 'power',
+              oldValue: null,
+              newValue,
+            },
+          ],
+        },
+      ]
+    }
+    const rewrite = (applied: number | string): Adjustment => ({
+      deviceId: 'tv_living_room',
+      property: 'power',
+      requested: 'on',
+      applied,
+      rule: 'rule:0:set',
+    })
+    const reported = (newValue: unknown, applied: number | string) => {
+      const result = toToolResult(
+        runResult({ executed: withPower(newValue) }),
+        {
+          adjustments: [rewrite(applied)],
+        },
+      )
+      return result.status === 'completed' ? result.adjustments : undefined
+    }
+
+    it('matches on/off literals with the boolean written to the device', () => {
+      expect(reported(false, 'off')).toEqual([rewrite('off')])
+      expect(reported(true, 'on')).toEqual([rewrite('on')])
+      expect(reported(true, 'off')).toBeUndefined()
+      expect(reported(false, 'on')).toBeUndefined()
+    })
+
+    it('compares other values strictly', () => {
+      // a string-typed property receives `off` as text
+      expect(reported('off', 'off')).toEqual([rewrite('off')])
+      expect(reported('24', 24)).toBeUndefined()
+      expect(reported(24, 24)).toEqual([rewrite(24)])
+      expect(reported(1, 'on')).toBeUndefined()
+    })
+
+    it('reports the rewrites written before an error on the failed result', () => {
+      const result = toToolResult(
+        runResult({
+          status: 'error',
+          executed: [...withPower(true), ...withPower(false)],
+          errors: [{ message: 'Blocked' }],
+        }),
+        {
+          executedFrom: 1,
+          adjustments: [rewrite('on'), rewrite('off')],
+        },
+      )
+      expect(result).toStrictEqual({
+        status: 'failed',
+        error: { code: 'execution_failed', message: 'Blocked' },
+        adjustments: [rewrite('off')],
+      })
+    })
+
+    it('omits adjustments from a failed result when none was written', () => {
+      const result = toToolResult(
+        runResult({ status: 'error', errors: [{ message: 'Blocked' }] }),
+        { adjustments: [rewrite('off')] },
+      )
+      expect(result).toStrictEqual({
+        status: 'failed',
+        error: { code: 'execution_failed', message: 'Blocked' },
+      })
     })
   })
 })

@@ -27,6 +27,12 @@ describe('buildInstructions', () => {
     expect(text).toContain('as `value` for `choice`')
   })
 
+  it('documents adjustments and operator rules', () => {
+    expect(text).toContain('adjustments')
+    expect(text).toContain('requested, applied, rule')
+    expect(text).toContain('operator rules')
+  })
+
   it('lists the main public error codes', () => {
     for (const code of [
       'parse_error',
@@ -39,6 +45,33 @@ describe('buildInstructions', () => {
     ]) {
       expect(text).toContain(code)
     }
+  })
+
+  it('documents the approval flow', () => {
+    expect(text).toContain('waiting_for_approval')
+    expect(text).toMatch(/you cannot approve/i)
+    expect(text).toMatch(/approve on their phone/i)
+    expect(text).toContain('{ type: "approval", code }')
+    // The wait is configurable: no fixed duration is promised.
+    expect(text).toContain('it may wait a few seconds')
+    expect(text).not.toContain('~20 s')
+  })
+
+  it('tells the agent an approval happened', () => {
+    expect(text).toMatch(
+      /`completed` result with `approval`[^\n]*user approved[^\n]*never claim[^\n]*no approval was needed/i,
+    )
+  })
+
+  it.each([
+    'approval_required',
+    'approval_unavailable',
+    'approval_denied',
+    'approval_expired',
+    'invalid_code',
+    'no_pending_approval',
+  ])('lists the error code %s', code => {
+    expect(text).toContain(`- \`${code}\`:`)
   })
 
   it('documents invalid_response as retryable', () => {
@@ -54,6 +87,9 @@ describe('buildInstructions', () => {
     expect(text).toMatch(/never required/i)
     expect(text).toMatch(/never answer one on the user's behalf/i)
     expect(text).toMatch(/next `run_dsl` drops all open suggestions/)
+    expect(text).toMatch(
+      /answer_suggestion[^\n]*`waiting_for_approval`[^\n]*approval_denied/,
+    )
     expect(text).toMatch(/`run_dsl` and `answer_suggestion` are `blocked`/)
     expect(text).toMatch(
       /suggestion_unavailable[^\n]*not registered in this runtime/,

@@ -6,6 +6,8 @@ export const PUBLISHED_PACKAGES = [
   'vm-opentelemetry',
   'sdk',
   'mcp',
+  'plugin-homeassistant',
+  'rules',
 ]
 
 const REQUIRED_FILES = ['dist', 'README.md']

@@ -8,6 +8,7 @@ import {
   defineSuggestion,
 } from '../index.js'
 import type {
+  AskQuestion,
   Device,
   Middleware,
   MiddlewareContext,
@@ -336,6 +337,22 @@ describe('suggestions', () => {
     expect(() =>
       def.suggest(ctx, { ...choiceQ, data: (() => 1) as never }),
     ).toThrow()
+    expect(ctx.session._suggestionCandidates ?? []).toEqual([])
+  })
+
+  it('throws on a question carrying approval', () => {
+    const { def } = suggester()
+    const ctx = fakeCtx()
+    const question: AskQuestion = {
+      ...choiceQ,
+      type: 'choice',
+      options: [{ value: 'day', label: 'Day' }],
+      approval: { level: 'out_of_band_code' },
+    }
+
+    expect(() => def.suggest(ctx, question)).toThrow(
+      /^suggest\(\): .*does not support approval/,
+    )
     expect(ctx.session._suggestionCandidates ?? []).toEqual([])
   })
 

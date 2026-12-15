@@ -35,7 +35,7 @@ function expectSingleError(overrides, field) {
 }
 
 describe('PUBLISHED_PACKAGES', () => {
-  it('lists the directory names of the six published packages', () => {
+  it('lists the directory names of the eight published packages', () => {
     expect(PUBLISHED_PACKAGES).toEqual([
       'lang-core',
       'devices',
@@ -43,6 +43,8 @@ describe('PUBLISHED_PACKAGES', () => {
       'vm-opentelemetry',
       'sdk',
       'mcp',
+      'plugin-homeassistant',
+      'rules',
     ])
   })
 })

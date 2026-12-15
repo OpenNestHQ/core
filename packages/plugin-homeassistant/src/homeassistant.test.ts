@@ -3,6 +3,7 @@ import {
   HADriver,
   STATE_CACHE_TTL_MS,
   EVENT_VERIFY_TIMEOUT_MS,
+  READY_TIMEOUT_MS,
 } from './homeassistant.js'
 
 function mockFetch(
@@ -1478,6 +1479,59 @@ describe('HADriver', () => {
     })
   })
 
+  describe('setProperty — values converted by the VM', () => {
+    // The VM converts DSL literals to the declared property type before the
+    // driver call: `locked = true` arrives as boolean true, `mode = off` on a
+    // string property as the text "off".
+    it('should turn on for a converted boolean true (inferred strategy)', async () => {
+      const calls: { url: string }[] = []
+      mockFetch(url => {
+        if (url.includes('/states/')) return jsonResponse({ state: 'off' })
+        calls.push({ url })
+        return jsonResponse([])
+      })
+
+      const driver = await initDriver()
+      await driver.setProperty('d1', 'locked', true, {
+        properties: { locked: { type: 'boolean', entity: 'switch.door_lock' } },
+      })
+
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.url).toContain('/api/services/switch/turn_on')
+    })
+
+    it('should map a converted string "off" through map_set', async () => {
+      const calls: { url: string; body: string }[] = []
+      mockFetch((url, init) => {
+        calls.push({ url, body: init?.body?.toString() ?? '' })
+        return jsonResponse([])
+      })
+
+      const driver = await initDriver()
+      await driver.setProperty('d1', 'mode', 'off', {
+        properties: {
+          mode: {
+            type: 'string',
+            values: ['heat', 'cool', 'off'],
+            entity: 'climate.office',
+            map_set: { heat: 'heat', cool: 'cool', off: 'off' },
+            set: {
+              kind: 'service',
+              service: 'climate.set_hvac_mode',
+              key: 'hvac_mode',
+            },
+          },
+        },
+      })
+
+      expect(calls[0]!.url).toContain('/api/services/climate/set_hvac_mode')
+      expect(JSON.parse(calls[0]!.body)).toEqual({
+        entity_id: 'climate.office',
+        hvac_mode: 'off',
+      })
+    })
+  })
+
   describe('setProperty — set strategies', () => {
     it('should call the declared service with the value under the declared key', async () => {
       const calls: { url: string; body: string }[] = []
@@ -2238,6 +2292,142 @@ describe('HADriver', () => {
       expect(calls).toHaveLength(1)
     })
 
+    for (const key of [
+      'entity_id',
+      'device_id',
+      'area_id',
+      'floor_id',
+      'label_id',
+    ]) {
+      it(`should reject a call argument named "${key}" (HA target key)`, async () => {
+        fetchSentinel()
+
+        const driver = await initDriver()
+        await expect(
+          driver.executeAction(
+            'd1',
+            'open',
+            { [key]: 'cover.garage_door' },
+            {
+              actions: {
+                open: {
+                  service: 'cover.open_cover',
+                  target: { entity_id: 'cover.living_room_blind' },
+                },
+              },
+            },
+          ),
+        ).rejects.toThrow(
+          new RegExp(
+            `Invalid argument "${key}" for HA action "open" on device "d1": .*target`,
+          ),
+        )
+      })
+    }
+
+    for (const [label, target] of [
+      ['object', { entity_id: 'cover.garage_door' }],
+      ['string', 'cover.garage_door'],
+    ] as const) {
+      it(`should reject a call argument named "target" (${label}) on a service action without parameters`, async () => {
+        fetchSentinel()
+
+        const driver = await initDriver()
+        await expect(
+          driver.executeAction(
+            'd1',
+            'open',
+            { target },
+            {
+              actions: {
+                open: {
+                  service: 'cover.open_cover',
+                  target: { entity_id: 'cover.living_room_blind' },
+                },
+              },
+            },
+          ),
+        ).rejects.toThrow(
+          /Invalid argument "target" for HA action "open" on device "d1": .*target/,
+        )
+        expect(fetch).not.toHaveBeenCalled()
+      })
+    }
+
+    it('should keep the configured target when data repeats a target key', async () => {
+      const calls: { body: string }[] = []
+      mockFetch((_url, init) => {
+        calls.push({ body: init?.body?.toString() ?? '' })
+        return jsonResponse([])
+      })
+
+      const driver = await initDriver()
+      await driver.executeAction(
+        'd1',
+        'open',
+        {},
+        {
+          actions: {
+            open: {
+              service: 'cover.open_cover',
+              target: { entity_id: 'cover.living_room_blind' },
+              data: { entity_id: 'cover.garage_door' },
+            },
+          },
+        },
+      )
+
+      expect(JSON.parse(calls[0]!.body).entity_id).toBe(
+        'cover.living_room_blind',
+      )
+    })
+
+    it('should reject an undeclared argument when parameters are declared', async () => {
+      fetchSentinel()
+
+      const driver = await initDriver()
+      await expect(
+        driver.executeAction(
+          'd1',
+          'announce',
+          { message: 'hi', volume: 1 },
+          {
+            actions: {
+              announce: {
+                service: 'tts.speak',
+                parameters: [{ name: 'message', type: 'string' }],
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow(
+        /Unknown argument "volume" for HA action "announce" on device "d1": declared parameters are "message"/,
+      )
+    })
+
+    it('should reject an undeclared argument of a script action with declared parameters', async () => {
+      fetchSentinel()
+
+      const driver = await initDriver()
+      await expect(
+        driver.executeAction(
+          'd1',
+          'boost',
+          { minutes: 5, extra: 'x' },
+          {
+            actions: {
+              boost: {
+                kind: 'script',
+                script: 'script.boost',
+                fields: { minutes: '$minutes' },
+                parameters: [{ name: 'minutes', type: 'number' }],
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow(/Unknown argument "extra"/)
+    })
+
     it('should validate args of legacy flat service actions too', async () => {
       fetchSentinel()
 
@@ -2579,6 +2769,85 @@ describe('HADriver', () => {
       await driver.close()
       expect(ws.readyState).toBe(3)
       await expect(driver.close()).resolves.toBeUndefined()
+    })
+
+    describe('whenReady timeout', () => {
+      afterEach(() => {
+        vi.useRealTimers()
+      })
+
+      it('should reject with an actionable message after READY_TIMEOUT_MS when Home Assistant never answers', async () => {
+        vi.useFakeTimers()
+        vi.stubGlobal('WebSocket', LifecycleWs)
+        const driver = makeDriver()
+        await driver.init({
+          url: 'http://ha.local:8123//',
+          token: 'secret-token-xyz',
+        })
+
+        let settled = false
+        const ready = driver.whenReady().finally(() => {
+          settled = true
+        })
+        const outcome = ready.then(
+          () => null,
+          (error: unknown) => error,
+        )
+
+        await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS - 1)
+        expect(settled).toBe(false)
+
+        await vi.advanceTimersByTimeAsync(1)
+        const error = await outcome
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).toBe(
+          'Home Assistant is not reachable at http://ha.local:8123 after 15 s: check drivers.homeassistant.url and that Home Assistant is running',
+        )
+        expect((error as Error).message).not.toContain('secret-token-xyz')
+      })
+
+      it('should resolve before the timeout and clear its timer once the client is ready', async () => {
+        vi.useFakeTimers()
+        vi.stubGlobal('WebSocket', LifecycleWs)
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+        const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+        const driver = makeDriver()
+        await driver.init(GLOBAL_CONFIG)
+
+        const ready = driver.whenReady()
+        const readyTimer = setTimeoutSpy.mock.results.find(
+          (_, index) =>
+            setTimeoutSpy.mock.calls[index]?.[1] === READY_TIMEOUT_MS,
+        )?.value as unknown
+        expect(readyTimer).toBeDefined()
+
+        await vi.advanceTimersByTimeAsync(1000)
+        const ws = LifecycleWs.last()
+        ws.serverOpen()
+        ws.serverMessage({ type: 'auth_required' })
+        ws.serverMessage({ type: 'auth_ok' })
+
+        await expect(ready).resolves.toBeUndefined()
+        expect(clearTimeoutSpy).toHaveBeenCalledWith(readyTimer)
+        // Past the deadline, nothing rejects or fires late.
+        await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS)
+      })
+
+      it('should keep rejecting immediately when the client is closed', async () => {
+        vi.useFakeTimers()
+        vi.stubGlobal('WebSocket', LifecycleWs)
+        const driver = makeDriver()
+        await driver.init(GLOBAL_CONFIG)
+        const ready = driver.whenReady()
+        const outcome = ready.then(
+          () => null,
+          (error: unknown) => error,
+        )
+        await driver.close()
+        const error = await outcome
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).not.toContain('not reachable')
+      })
     })
   })
 
