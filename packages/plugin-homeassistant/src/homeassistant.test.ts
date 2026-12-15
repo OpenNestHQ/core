@@ -3,6 +3,7 @@ import {
   HADriver,
   STATE_CACHE_TTL_MS,
   EVENT_VERIFY_TIMEOUT_MS,
+  READY_TIMEOUT_MS,
 } from './homeassistant.js'
 
 function mockFetch(
@@ -2768,6 +2769,85 @@ describe('HADriver', () => {
       await driver.close()
       expect(ws.readyState).toBe(3)
       await expect(driver.close()).resolves.toBeUndefined()
+    })
+
+    describe('whenReady timeout', () => {
+      afterEach(() => {
+        vi.useRealTimers()
+      })
+
+      it('should reject with an actionable message after READY_TIMEOUT_MS when Home Assistant never answers', async () => {
+        vi.useFakeTimers()
+        vi.stubGlobal('WebSocket', LifecycleWs)
+        const driver = makeDriver()
+        await driver.init({
+          url: 'http://ha.local:8123//',
+          token: 'secret-token-xyz',
+        })
+
+        let settled = false
+        const ready = driver.whenReady().finally(() => {
+          settled = true
+        })
+        const outcome = ready.then(
+          () => null,
+          (error: unknown) => error,
+        )
+
+        await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS - 1)
+        expect(settled).toBe(false)
+
+        await vi.advanceTimersByTimeAsync(1)
+        const error = await outcome
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).toBe(
+          'Home Assistant is not reachable at http://ha.local:8123 after 15 s: check drivers.homeassistant.url and that Home Assistant is running',
+        )
+        expect((error as Error).message).not.toContain('secret-token-xyz')
+      })
+
+      it('should resolve before the timeout and clear its timer once the client is ready', async () => {
+        vi.useFakeTimers()
+        vi.stubGlobal('WebSocket', LifecycleWs)
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+        const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+        const driver = makeDriver()
+        await driver.init(GLOBAL_CONFIG)
+
+        const ready = driver.whenReady()
+        const readyTimer = setTimeoutSpy.mock.results.find(
+          (_, index) =>
+            setTimeoutSpy.mock.calls[index]?.[1] === READY_TIMEOUT_MS,
+        )?.value as unknown
+        expect(readyTimer).toBeDefined()
+
+        await vi.advanceTimersByTimeAsync(1000)
+        const ws = LifecycleWs.last()
+        ws.serverOpen()
+        ws.serverMessage({ type: 'auth_required' })
+        ws.serverMessage({ type: 'auth_ok' })
+
+        await expect(ready).resolves.toBeUndefined()
+        expect(clearTimeoutSpy).toHaveBeenCalledWith(readyTimer)
+        // Past the deadline, nothing rejects or fires late.
+        await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS)
+      })
+
+      it('should keep rejecting immediately when the client is closed', async () => {
+        vi.useFakeTimers()
+        vi.stubGlobal('WebSocket', LifecycleWs)
+        const driver = makeDriver()
+        await driver.init(GLOBAL_CONFIG)
+        const ready = driver.whenReady()
+        const outcome = ready.then(
+          () => null,
+          (error: unknown) => error,
+        )
+        await driver.close()
+        const error = await outcome
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).not.toContain('not reachable')
+      })
     })
   })
 

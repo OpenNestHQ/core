@@ -36,6 +36,9 @@ export const STATE_CACHE_TTL_MS = 5000
 
 export const EVENT_VERIFY_TIMEOUT_MS = 5000
 
+/** Longest wait of `whenReady()` for the websocket to authenticate. */
+export const READY_TIMEOUT_MS = 15_000
+
 export class HADriver implements DeviceDriver {
   readonly name = 'homeassistant'
   private baseUrl = ''
@@ -100,7 +103,25 @@ export class HADriver implements DeviceDriver {
     if (!client) {
       throw new Error('homeassistant driver is not initialized')
     }
-    await client.whenReady()
+    // The client retries a failed connection forever on unref'd timers, so
+    // nothing would keep the process alive while waiting here: a ref'd
+    // deadline both bounds the wait and keeps the event loop running. The
+    // client keeps retrying in the background after the deadline.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new Error(
+            `Home Assistant is not reachable at ${this.baseUrl} after ${READY_TIMEOUT_MS / 1000} s: check drivers.homeassistant.url and that Home Assistant is running`,
+          ),
+        )
+      }, READY_TIMEOUT_MS)
+    })
+    try {
+      await Promise.race([client.whenReady(), deadline])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   validateDeviceConfig(

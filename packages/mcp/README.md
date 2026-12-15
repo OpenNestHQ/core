@@ -66,6 +66,8 @@ drivers:
     token: <long-lived access token>
 ```
 
+At startup the server waits for Home Assistant to accept the token before serving. If Home Assistant cannot be reached within 15 s (wrong `url`, Home Assistant down) or refuses the token, it prints `Failed to initialize devices from <inventory>: <reason>` on stderr and exits with code 1.
+
 The rest of the inventory (`rooms`, `devices`) and the device bindings are described in the [plugin README](../plugin-homeassistant/README.md#home-assistant-driver).
 
 The inventory loads and runs the plugins it lists, so it is **equivalent to code**: protect it like a script.
