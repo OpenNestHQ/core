@@ -427,13 +427,68 @@ formats at runtime; it is only load-validated on strategy-format properties,
 so flat configs with an unknown `type` keep the legacy on/off/number
 heuristic.
 
+## Approval channel
+
+The plugin also provides the `homeassistant` approval channel: it asks a person
+to approve through a Home Assistant notification, outside the agent's reach
+(assurance level `out_of_band_code`). It is configured under
+`approval.channels.homeassistant` and sends through the `url` and `token` of
+`drivers.homeassistant`, which must both be set.
+
+```yaml
+drivers:
+  homeassistant:
+    url: http://homeassistant.local:8123
+    token: <long-lived-access-token>
+
+approval:
+  channels:
+    homeassistant:
+      mode: code # or actionable
+      codeTtlSeconds: 300 # capped at 3600
+      approvers:
+        alice: notify.mobile_app_alice
+        bob: notify.mobile_app_bob
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `approvers` | `{}` | The notify service (`notify.<name>`) of each approver, by name. |
+| `codeTtlSeconds` | `300` | How long a request stays valid, in seconds (at most 3600). |
+| `mode` | `code` | `code`: the notification carries a 6-digit one-time code that the person gives to the agent. `actionable`: it carries **Approve** and **Deny** buttons (Home Assistant companion app), heard over a websocket the channel opens on start. |
+
+Unknown keys are rejected; errors name the faulty path (for example
+`approval.channels.homeassistant.approvers.alice`), never its value.
+
+At startup the channel reads the notify services of Home Assistant
+(`GET /api/services`) and fails the start, naming the approver, when one of the
+`approvers` services does not exist
+(`approval.channels.homeassistant.approvers.bob: notify.x14 does not exist in
+Home Assistant (available: notify.mobile_app_bob, ...)`). If the list cannot be
+read (Home Assistant unreachable, an error status, an unexpected answer), it
+only warns that approvals may fail. The token is never printed. A failed send
+is printed on stderr as `Home Assistant could not be reached` or
+`Home Assistant answered <status>`, without the code, token or service.
+
+The answer path depends on the mode: `actionable` is `direct` (the tap reaches the server through Home Assistant, never through the agent or the MCP client), `code` is `relayed` (the person gives the code to the agent). Only secret questions need `direct`. The channel only approves actions: questions (`ask` with `approval`) are never sent to it, as a code or a button cannot carry their answer. The notifications are for the approvers the rules chose (`to` of the rule, else the device owners, else `defaultApprovers`), see the [`@opennest/mcp` README](../mcp/README.md#approval).
+
+The channel notifies the approvers the runtime chose for the request; names
+without an entry in `approvers` are skipped, and a request with none left
+cannot use the channel. When several approvers are notified, one accepted
+notification is enough and any one of them can approve. The notification text
+is the request text rendered by the runtime. Companion app notifications
+(`notify.mobile_app_*`) are dismissed once the request is answered, released
+or expired.
+
 ## Exports
 
 | Export | Kind | Description |
 |---|---|---|
-| default | `OpenNestPlugin` | The plugin: driver `homeassistant` with its `configSchema` |
+| default | `OpenNestPlugin` | The plugin: driver `homeassistant` and approval channel `homeassistant`, each with its `configSchema` |
 | `HADriver` | class | Home Assistant driver (REST + websocket) |
 | `HA_CONFIG_SCHEMA` | object | JSON Schema of `drivers.homeassistant` |
+| `HA_APPROVAL_CONFIG_SCHEMA` | object | JSON Schema of `approval.channels.homeassistant` |
+| `HomeAssistantApprovalConfig` | type | The validated `approval.channels.homeassistant` section |
 | `validateDeviceBindings` | function | Load-time validation of a device's HA bindings |
 | `HAWsAuthError` | class | Fatal websocket authentication error (`auth_invalid`) |
 | `STATE_CACHE_TTL_MS`, `EVENT_VERIFY_TIMEOUT_MS` | constants | Per-program REST cache TTL and `event` verification timeout |

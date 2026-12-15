@@ -5,8 +5,16 @@ import type {
   NumberInputInteraction,
   TextInputInteraction,
 } from './types.js'
+import { isAssuranceLevel, normalizeRoute, routeKey } from './approval.js'
+import type { ApprovalRequirement, ApprovalSubject } from '@opennest/lang-core'
 
 export type AskScope = 'device' | 'statement'
+
+/** Marks a question that only a human may answer, optionally routed and named after a rule. */
+type AskApproval = Pick<
+  ApprovalRequirement,
+  'level' | 'secret' | 'route' | 'rule'
+>
 
 export type AskQuestion =
   | {
@@ -15,6 +23,7 @@ export type AskQuestion =
       message: string
       placeholder?: string
       scope?: AskScope
+      approval?: AskApproval
     }
   | {
       key: string
@@ -23,6 +32,7 @@ export type AskQuestion =
       min?: number
       max?: number
       scope?: AskScope
+      approval?: AskApproval
     }
   | {
       key: string
@@ -30,6 +40,7 @@ export type AskQuestion =
       message: string
       options: { value: string; label: string }[]
       scope?: AskScope
+      approval?: AskApproval
     }
 
 /** `number_input` → `number`; `text_input` and `choice` (the option value) → `string`. */
@@ -129,12 +140,19 @@ function generateId(): string {
  * replayed on resume and `ask` then returns the answer.
  *
  * Answers are keyed by statement index (`session.cursor`), device id (unless
- * `scope: 'statement'`), question type and `question.key`. Known limitation: statements
- * nested in one `@if` share a statement index, so two nested actions on the
- * same device asking the same key share one answer.
+ * `scope: 'statement'`), question type, `question.key` and, when set,
+ * `approval.level`. Known limitation: statements nested in one `@if` share a
+ * statement index, so two nested actions on the same device asking the same key
+ * share one answer.
+ *
+ * `approval` marks the interaction as one that only a human may answer; the
+ * answer is replayed like any other, but only to questions of the same level,
+ * route (an empty route is no route; lists compare as sets) and rule.
  *
  * Invalid questions (empty key, `choice` without options or with duplicate
- * option values, `min > max`) throw a plain `Error`.
+ * option values, `min > max`, unknown `approval.level`, non-boolean
+ * `approval.secret`, `approval.route` not made of string lists, non-string
+ * `approval.rule`) throw a plain `Error`.
  */
 export function createAsk(): AskFn {
   const store = new AskStore()
@@ -148,7 +166,7 @@ export function createAsk(): AskFn {
     const programId = ctx.session.programId
     const deviceId =
       (question.scope ?? 'device') === 'device' ? ctx.action.device.id : '*'
-    const answerKey = `${ctx.session.cursor}::${deviceId}::${question.type}::${question.key}`
+    const answerKey = `${ctx.session.cursor}::${deviceId}::${question.type}::${question.key}${approvalKey(question.approval)}`
 
     const answer = store.get(programId, answerKey)
     if (answer !== undefined) return answer as AskAnswer<Q>
@@ -163,10 +181,47 @@ export function createAsk(): AskFn {
   }
 }
 
+/** An answer never satisfies the same question under another approval. */
+function approvalKey(approval: AskApproval | undefined): string {
+  if (!approval) return ''
+  const route = routeKey(approval.route)
+  return (
+    `::approval:${approval.level}` +
+    (route !== '' ? `::route:${route}` : '') +
+    (approval.rule !== undefined ? `::rule:${approval.rule}` : '')
+  )
+}
+
 /** `caller` prefixes error messages: `ask` or `suggest`. */
 export function validateQuestion(question: AskQuestion, caller = 'ask'): void {
   if (question.key.trim() === '') {
     throw new Error(`${caller}(): question key must be a non-empty string`)
+  }
+  if (
+    question.approval !== undefined &&
+    !isAssuranceLevel(question.approval?.level)
+  ) {
+    throw new Error(
+      `${caller}(): question "${question.key}" has an unknown approval.level (${question.approval?.level})`,
+    )
+  }
+  const secret: unknown = question.approval?.secret
+  if (secret !== undefined && typeof secret !== 'boolean') {
+    throw new Error(
+      `${caller}(): question "${question.key}" has a non-boolean approval.secret`,
+    )
+  }
+  const route: unknown = question.approval?.route
+  if (route !== undefined && !isRoute(route)) {
+    throw new Error(
+      `${caller}(): question "${question.key}" has an approval.route whose channels and approvers are not lists of strings`,
+    )
+  }
+  const rule: unknown = question.approval?.rule
+  if (rule !== undefined && typeof rule !== 'string') {
+    throw new Error(
+      `${caller}(): question "${question.key}" has a non-string approval.rule`,
+    )
   }
   switch (question.type) {
     case 'choice': {
@@ -209,9 +264,60 @@ export function validateQuestion(question: AskQuestion, caller = 'ask'): void {
   }
 }
 
-function toInteraction(
-  question: AskQuestion,
-): TextInputInteraction | NumberInputInteraction | ChoiceInteraction {
+function isRoute(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const { channels, approvers } = value as Record<string, unknown>
+  const isStringList = (list: unknown) =>
+    list === undefined ||
+    (Array.isArray(list) && list.every(item => typeof item === 'string'))
+  return isStringList(channels) && isStringList(approvers)
+}
+
+type InputInteraction =
+  TextInputInteraction | NumberInputInteraction | ChoiceInteraction
+
+function toInteraction(question: AskQuestion): InputInteraction {
+  const interaction = toInputInteraction(question)
+  const { approval } = question
+  if (approval) {
+    const route = normalizeRoute(approval.route)
+    interaction.approval = {
+      level: approval.level,
+      ...(approval.secret !== undefined ? { secret: approval.secret } : {}),
+      subject: toQuestionSubject(question),
+      ...(route ? { route } : {}),
+      ...(approval.rule !== undefined ? { rule: approval.rule } : {}),
+    }
+  }
+  return interaction
+}
+
+/** The question as shown to the person who approves. */
+function toQuestionSubject(question: AskQuestion): ApprovalSubject {
+  return {
+    kind: 'question',
+    key: question.key,
+    type: question.type,
+    message: question.message,
+    ...(question.type === 'number_input' && question.min !== undefined
+      ? { min: question.min }
+      : {}),
+    ...(question.type === 'number_input' && question.max !== undefined
+      ? { max: question.max }
+      : {}),
+    ...(question.type === 'choice'
+      ? { options: copyOptions(question.options) }
+      : {}),
+  }
+}
+
+function copyOptions(
+  options: { value: string; label: string }[],
+): { value: string; label: string }[] {
+  return options.map(o => ({ value: o.value, label: o.label }))
+}
+
+function toInputInteraction(question: AskQuestion): InputInteraction {
   const id = generateId()
   switch (question.type) {
     case 'text_input': {
@@ -240,10 +346,7 @@ function toInteraction(
         id,
         type: 'choice',
         message: question.message,
-        options: question.options.map(o => ({
-          value: o.value,
-          label: o.label,
-        })),
+        options: copyOptions(question.options),
       }
   }
 }

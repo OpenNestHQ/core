@@ -3,7 +3,12 @@ import { PluginLoadError } from './errors.js'
 import { PLUGIN_API_VERSION } from './types.js'
 import type { OpenNestPlugin } from './types.js'
 
-const PLUGIN_KEYS = new Set(['apiVersion', 'name', 'drivers'])
+const PLUGIN_KEYS = new Set([
+  'apiVersion',
+  'name',
+  'drivers',
+  'approvalChannels',
+])
 
 const DRIVER_METHODS = [
   'init',
@@ -38,6 +43,7 @@ export function assertPlugin(value: unknown, source: string): OpenNestPlugin {
     )
   }
   assertDriverEntries(value['drivers'], name)
+  assertApprovalChannelEntries(value['approvalChannels'], name)
   return value as unknown as OpenNestPlugin
 }
 
@@ -80,6 +86,51 @@ function assertDriverEntries(drivers: unknown, pluginName: string): void {
       throw new PluginLoadError(`${position} must have a non-empty "name"`)
     }
     const label = `driver "${name}" of plugin ${pluginName}`
+    if (typeof entry['create'] !== 'function') {
+      throw new PluginLoadError(`${label} must have a "create" function`)
+    }
+    const schema = entry['configSchema']
+    if (schema !== undefined && !isObject(schema)) {
+      throw new PluginLoadError(
+        `${label}: "configSchema" must be a plain object`,
+      )
+    }
+  })
+}
+
+// Reserved for the MCP client elicitation channel.
+const RESERVED_CHANNEL = 'elicitation'
+const CHANNEL_KEYS = new Set(['name', 'create', 'configSchema'])
+
+function assertApprovalChannelEntries(
+  channels: unknown,
+  pluginName: string,
+): void {
+  if (channels === undefined) return
+  if (!Array.isArray(channels)) {
+    throw new PluginLoadError(
+      `plugin ${pluginName}: "approvalChannels" must be an array`,
+    )
+  }
+  channels.forEach((entry: unknown, index) => {
+    const position = `plugin ${pluginName}: approvalChannels[${index}]`
+    if (!isObject(entry)) {
+      throw new PluginLoadError(`${position} must be an object`)
+    }
+    const name = entry['name']
+    if (!isName(name)) {
+      throw new PluginLoadError(`${position} must have a non-empty "name"`)
+    }
+    const label = `approval channel "${name}" of plugin ${pluginName}`
+    if (name === RESERVED_CHANNEL) {
+      throw new PluginLoadError(
+        `${label}: "${RESERVED_CHANNEL}" is reserved for the MCP client`,
+      )
+    }
+    const unknownKey = Object.keys(entry).find(key => !CHANNEL_KEYS.has(key))
+    if (unknownKey !== undefined) {
+      throw new PluginLoadError(`${label} declares unknown key "${unknownKey}"`)
+    }
     if (typeof entry['create'] !== 'function') {
       throw new PluginLoadError(`${label} must have a "create" function`)
     }

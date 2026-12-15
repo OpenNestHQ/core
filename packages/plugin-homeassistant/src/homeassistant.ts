@@ -10,7 +10,7 @@ import {
 } from './ha/binding.js'
 import { isRecord, validateDeviceBindings } from './ha/validate.js'
 import { declaredType, mapGetValue, mapSetValue } from './ha/values.js'
-import { validateActionArgs } from './ha/args.js'
+import { rejectTargetArgs, validateActionArgs } from './ha/args.js'
 import { HAWebSocketClient, toHaWsUrl } from './ha/ws.js'
 import type { HAIncomingMessage } from './ha/ws.js'
 import type {
@@ -269,6 +269,12 @@ export class HADriver implements DeviceDriver {
 
     const strategy = this.actionStrategy(deviceConfig, action, raw)
 
+    // Service calls merge the arguments into the payload, so a target key
+    // among them could redirect the call. Script calls cannot: their target
+    // is the declared script and arguments only fill declared placeholders.
+    if (strategy.kind === 'service') {
+      rejectTargetArgs(deviceId, action, args)
+    }
     validateActionArgs(
       deviceId,
       action,
@@ -284,13 +290,14 @@ export class HADriver implements DeviceDriver {
       case 'service': {
         ;[domain, service] = splitService(strategy.service)
         payload = {}
-        if (strategy.target) {
-          Object.assign(payload, strategy.target)
-        }
         if (strategy.data) {
           Object.assign(payload, strategy.data)
         }
         Object.assign(payload, args)
+        // The configured target is applied last so it always wins.
+        if (strategy.target) {
+          Object.assign(payload, strategy.target)
+        }
         break
       }
       case 'script': {

@@ -1,6 +1,6 @@
 # @opennest/rules
 
-Operator-configured middlewares for OpenNest. The `middlewares:` section of the YAML inventory chooses and configures a fixed catalog (`block`, `clamp`, `set`, `confirm`, `ask`); conditions are written in a small rule language. Nothing in the YAML can run code: no JS evaluation, no regular expression built from YAML, no dynamic import. Everything is parsed and checked once, at startup. The package writes nothing to stdout or stderr.
+Operator-configured middlewares for OpenNest. The `middlewares:` section of the YAML inventory chooses and configures a fixed catalog (`block`, `clamp`, `set`, `confirm`, `ask`, `approve`); conditions are written in a small rule language. Nothing in the YAML can run code: no JS evaluation, no regular expression built from YAML, no dynamic import. Everything is parsed and checked once, at startup. The package writes nothing to stdout or stderr.
 
 ```bash
 npm install @opennest/rules
@@ -17,7 +17,7 @@ const client = new OpenNestClient({ devices, middleware: rules.middleware })
 // after a run: rules.takeAdjustments(programId)
 ```
 
-`parseRules(section, { timezone?, now?, env? })` throws `RulesConfigError` (with `path`, e.g. `middlewares[2].config.max`, and the `column` for expression errors). `timezone` is an IANA zone (default: the machine's), `now` an injectable clock, `env` where secrets are read (default `process.env`). `parseCondition(source)` parses a single condition. `rules.summaries` lists `{ name, use, when }` per rule.
+`parseRules(section, { timezone?, now?, env?, approval? })` throws `RulesConfigError` (with `path`, e.g. `middlewares[2].config.max`, and the `column` for expression errors). `timezone` is an IANA zone (default: the machine's), `now` an injectable clock, `env` where secrets are read (default `process.env`). `parseCondition(source)` parses a single condition. `rules.summaries` lists `{ name, use, when }` per rule. `approval` is the application's approval runtime (see [Human approval](#human-approval)).
 
 ## The YAML section
 
@@ -93,6 +93,7 @@ Every rule evaluates `when` first; if false it passes the action on unchanged.
 | `set`     | `value` (number or string)                             | rewrites the value of a `set` or `increment` (an increment becomes a set). Set a boolean with `on` / `off`, not `"true"`.                                                                                            |
 | `confirm` | `message` (template, optional)                         | asks the user to confirm; no = blocked. The answer covers this statement, device and action within the current program run.                                                                                          |
 | `ask`     | `question`, then `then` / per-option `then` / `expect` | asks a question and applies the outcome of the answer                                                                                                                                                                |
+| `approve` | `level` (required), `via`, `to` (top-level keys)       | requires a human approval at `level` (see [Human approval](#human-approval))                                                                                                                                         |
 
 Rewritten values still go through the VM's typed-write checks (`type`, `range`, `values`), which run after middleware.
 
@@ -107,6 +108,44 @@ Rewritten values still go through the VM's typed-write checks (`type`, `range`, 
 ### Outcomes
 
 `continue`, `skip` (the action is silently not performed), `block` (`Blocked by rule "<name>"`), `{ block: '<reason>' }`, `{ set: <value> }` and `{ set: $answer }`. `$answer` is the answer of the user and is only allowed in the `then` of a `number_input` or of a `text_input` without `expect`.
+
+## Human approval
+
+Nothing needs a human approval unless the inventory says so: there is no built-in list of sensitive devices.
+
+```yaml
+middlewares:
+  - id: shed-lock-is-fine # before the broader rule
+    use: approve
+    when: device.id == shed_lock
+    level: none
+  - id: locks
+    use: approve
+    when: device.type == lock and method in [unlock, open]
+    level: out_of_band_code
+    via: homeassistant # optional: only these channels
+    to: [alice, bob] # optional: these approvers instead of the device owners
+  - id: alarm-pin
+    use: ask
+    when: device.type == alarm_panel and method == disarm
+    question: { type: text_input, message: 'Alarm code?', scope: statement }
+    approval: { level: out_of_band_code, secret: true }
+
+approval:
+  inlineWaitSeconds: 20 # default 20
+  defaultApprovers: [alice] # default []
+  channels: # settings of each channel, read by the plugin that provides it
+    homeassistant: { approvers: { alice: notify.mobile_app_alice } }
+```
+
+- `approve` keys: `use`, `id`, `when`, `level` (required: `client_elicitation`, `out_of_band_code`, `device_signature` or `none`), `via` and `to` (a name or a list of names). The level of an action is the level of the first `approve` entry, in YAML order, whose `when` matches it; `none` exempts it (place it before a broader rule). No matching entry, or a read: no approval.
+- All `approve` entries compile into **one** approval middleware named `rule:approval`, placed after every other rule, so the human approves the final values and one approval covers the sensitive actions of a statement that share a route. `rules.summaries` lists each entry (`use: 'approve'`); the compiled step has no summary line. The step exists only when some entry has a level other than `none`. The approval names the entry that decided its level (`rule:<id>`).
+- **No approval by default.** A suggested starter set: locks (`method in [unlock, open]`), garage doors (`method == open`) and alarm panels (`method == disarm`), each at `out_of_band_code` (see the [`@opennest/mcp` README](../mcp/README.md#approval)). The MCP server prints a notice at startup for each `lock`, `door`, `garage_door`, `alarm` or `alarm_panel` device no `approve` entry covers.
+- `ask` accepts `approval: { level, secret? }` (`level: none` is not allowed: omit `approval`), plus `via` next to it. Only a human may then answer the question, and only through elicitation: approval channels approve actions, they cannot carry a value. So `to` is refused (`questions can only be answered through elicitation, which has no approvers`), `via` must be exactly `elicitation`, and a non-secret question's `level` must be `client_elicitation`.
+- **Opt-in.** Approvals need the application's runtime: pass `approval: { channels }` to `parseRules`, each channel as `{ name, level, answerPath: 'direct' | 'relayed', approvers }`. Without it, an `approve` entry or an `ask` `approval` is a startup error (`needs the approval runtime`): a policy is never silently ignored. With it, `rules.approvalNeed(action)` returns the need of an action (`{ level, route?, rule }`) or `false`.
+- **Startup checks**, against the given channels (list the MCP `elicitation` channel only when the application offers it): every `via` name is a configured channel, and at least one of them gives the required level; `via` and `to` are not allowed with `level: none`; every `to` name is reachable by a channel able to carry the approval (in `via` when set, with a sufficient level); an `ask` with `approval` follows the question rules above; `secret: true` needs such a channel whose `answerPath` is `direct` (the answer never passes through the agent nor the MCP client).
+- **Known limitations.** If an earlier rule rewrites a sensitive action of a multi-action batch (`@all`), the others keep their planned values in the prompt and are asked again once rewritten; secret questions (`secret: true`) still block at run time; MCP elicitation is `relayed` and trusts the client.
+- `parseApprovalSection(raw)` reads the `approval:` section: `inlineWaitSeconds` (seconds, 0 or more), `defaultApprovers` (list of names), `channels` (mapping, YAML order kept; each plugin checks its own settings). The former `defaults`, `rules` and `homeassistant` keys are startup errors pointing at `use: approve` and `approval.channels`.
 
 ## Templates
 

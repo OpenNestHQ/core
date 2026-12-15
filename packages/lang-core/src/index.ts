@@ -76,3 +76,18 @@ export type {
   PollVerificationStrategy,
   EventVerificationStrategy,
 } from './execution/index.js'
+
+export { ASSURANCE_LEVELS } from './approval.js'
+export type {
+  AssuranceLevel,
+  AnswerPath,
+  ApprovalRoute,
+  ApprovalSubjectAction,
+  ApprovalSubject,
+  ApprovalRequirement,
+  ApprovalRequest,
+  ApprovalMethod,
+  ApprovalTicket,
+  ApprovalCheck,
+  HumanApprovalChannel,
+} from './approval.js'

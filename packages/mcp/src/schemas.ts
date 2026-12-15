@@ -43,6 +43,16 @@ export const respondResponseSchema = z.discriminatedUnion('type', [
       .record(z.string(), z.string())
       .describe('Value for each missing parameter, keyed by parameter name.'),
   }),
+  z.object({
+    type: z.literal('approval'),
+    code: z
+      .string()
+      .regex(/^\d{6}$/)
+      .optional()
+      .describe(
+        'The 6-digit code the user received; omit it to check a push approval.',
+      ),
+  }),
 ])
 
 export const respondInputSchema = z.object({ response: respondResponseSchema })
@@ -78,6 +88,7 @@ export type RespondAnswer =
   | { type: 'number_input'; value: number }
   | { type: 'choice'; value: string }
   | { type: 'action_parameter'; values: Record<string, string> }
+  | { type: 'approval'; code?: string }
 
 export type SuggestionAnswerInput =
   | { type: 'text_input'; text: string }

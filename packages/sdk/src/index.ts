@@ -22,6 +22,7 @@ export type {
 } from '@opennest/lang-core'
 
 export {
+  createApprovalMiddleware,
   createAsk,
   createConfirmationMiddleware,
   defineSuggestion,

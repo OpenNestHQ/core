@@ -42,6 +42,12 @@ function suggest(
 ): void {
   const { data, ...rest } = input
   const question = rest as SuggestionQuestion
+  // A wider question type (such as an `AskQuestion`) can smuggle `approval` in.
+  if ((rest as { approval?: unknown }).approval !== undefined) {
+    throw new Error(
+      `suggest(): question "${question.key}" does not support approval; require it with ask() or an approval middleware`,
+    )
+  }
   validateQuestion(question, 'suggest')
 
   const clonedQuestion = structuredClone(question)

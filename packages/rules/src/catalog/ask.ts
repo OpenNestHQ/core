@@ -6,6 +6,7 @@ import type {
   PipelineOutcome,
 } from '@opennest/vm'
 import { createAsk } from '@opennest/vm'
+import type { ApprovalRoute, AssuranceLevel } from '@opennest/lang-core'
 import type { Outcome, RuleBase } from './outcome.js'
 import { applies, applyOutcome, named } from './outcome.js'
 import type { Template } from '../template.js'
@@ -35,7 +36,14 @@ export interface AskTextQuestion {
   scope?: AskRuleScope
 }
 
-export type AskRuleConfig =
+/** Marks the question as one only a human may answer; the rule name is added as `rule`. */
+export interface AskRuleApproval {
+  level: AssuranceLevel
+  secret?: boolean
+  route?: ApprovalRoute
+}
+
+export type AskRuleConfig = (
   | { question: AskChoiceQuestion }
   | { question: AskNumberQuestion; then: Outcome }
   | { question: AskTextQuestion; then: Outcome }
@@ -45,6 +53,7 @@ export type AskRuleConfig =
       expect: { equals: string }
       onMismatch: Outcome
     }
+) & { approval?: AskRuleApproval }
 
 /**
  * `use: ask` — asks a question once per program run and statement (and
@@ -59,6 +68,10 @@ export function askRule(base: RuleBase, config: AskRuleConfig): Middleware {
     if (!applies(base, ctx)) return next()
     const { question } = config
     const scope = question.scope === undefined ? {} : { scope: question.scope }
+    const approval =
+      config.approval === undefined
+        ? {}
+        : { approval: { ...config.approval, rule: base.name } }
     const message = renderTemplate(question.message, ctx.action)
 
     switch (question.type) {
@@ -72,6 +85,7 @@ export function askRule(base: RuleBase, config: AskRuleConfig): Middleware {
             label: renderTemplate(option.label, ctx.action),
           })),
           ...scope,
+          ...approval,
         })
         const option = question.options.find(o => o.value === answer)
         return applyOutcome(base, ctx, next, option?.then ?? 'continue', answer)
@@ -84,6 +98,7 @@ export function askRule(base: RuleBase, config: AskRuleConfig): Middleware {
           ...(question.min === undefined ? {} : { min: question.min }),
           ...(question.max === undefined ? {} : { max: question.max }),
           ...scope,
+          ...approval,
         })
         return applyOutcome(base, ctx, next, thenOf(config), answer)
       }
@@ -96,6 +111,7 @@ export function askRule(base: RuleBase, config: AskRuleConfig): Middleware {
             ? {}
             : { placeholder: question.placeholder }),
           ...scope,
+          ...approval,
         })
         if ('expect' in config) {
           return checkExpected(base, ctx, next, config, answer)

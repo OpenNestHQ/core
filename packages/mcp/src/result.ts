@@ -6,6 +6,7 @@ import type {
 import type { Adjustment } from '@opennest/rules'
 import type { MissingParameter } from '@opennest/vm'
 import type { SessionSummary } from './session.js'
+import type { ApprovalMethod } from './approval/channel.js'
 
 /** A single selectable option exposed to the agent (device or choice id). */
 export interface InteractionChoice {
@@ -58,7 +59,32 @@ export type SuggestionPrompt = {
   | { type: 'choice'; prompt: string; choices: InteractionChoice[] }
 )
 
-export type BlockedCode = 'interaction_pending' | 'no_pending_interaction'
+export type BlockedCode =
+  'interaction_pending' | 'no_pending_interaction' | 'no_pending_approval'
+
+/**
+ * Where the user approves a pending action. Never carries a code or a
+ * secret: only the channel name, how the answer comes back, the copy to
+ * relay and when the request expires (ISO 8601).
+ */
+export interface ApprovalPrompt {
+  channel: string
+  method: ApprovalMethod
+  prompt: string
+  expiresAt: string
+}
+
+/**
+ * Says that the user approved, during this call, the action that then ran.
+ * Only the channel name and method: never a code, request id or ticket data.
+ */
+export interface ApprovalReceipt {
+  status: 'approved'
+  channel: string
+  method: ApprovalMethod | 'elicitation'
+  /** The rule that required the approval (`rule:<id>`), when one did. */
+  rule?: string
+}
 
 export interface ToolError {
   code: string
@@ -87,8 +113,10 @@ export type ToolResult =
       deviceFailures?: DeviceFailure[]
       adjustments?: Adjustment[]
       suggestions?: SuggestionPrompt[]
+      approval?: ApprovalReceipt
     }
   | { status: 'waiting_for_user'; interaction: InteractionPrompt }
+  | { status: 'waiting_for_approval'; approval: ApprovalPrompt }
   | {
       status: 'blocked'
       error: { code: BlockedCode; message: string; interactionType?: string }
@@ -108,11 +136,16 @@ export function toMissingParameterSummary(
 /**
  * Project a VM `UserInteraction` into an agent-facing prompt. The core's
  * message is passed through verbatim. Returns `null` for interaction types
- * outside the six core variants (safety net for host-registered handlers).
+ * outside the six core variants (safety net for host-registered handlers),
+ * and for interactions that require a human approval: the agent must never
+ * see one as a question it can answer.
  */
 export function toInteractionPrompt(
   interaction: UserInteraction,
 ): InteractionPrompt | null {
+  if ('approval' in interaction && interaction.approval !== undefined) {
+    return null
+  }
   switch (interaction.type) {
     case 'device_selection':
       return {
@@ -226,9 +259,7 @@ export function toToolResult(
 
   // `executed` is the whole session history; keep only this program's tail.
   const executed = result.executed.slice(options?.executedFrom ?? 0)
-  const adjustments = (options?.adjustments ?? []).filter(adjustment =>
-    wasWritten(executed, adjustment),
-  )
+  const adjustments = writtenAdjustments(executed, options?.adjustments ?? [])
 
   if (result.status === 'error' || result.errors.length > 0) {
     const message = result.errors.map(error => error.message).join('; ')
@@ -255,8 +286,17 @@ export function toToolResult(
   }
 }
 
-// A rewrite is reported only when the value it produced was really written
-// (the same device, property and value appear among the executed changes).
+/**
+ * The rewrites whose value was really written: the same device, property and
+ * value appear among the executed changes.
+ */
+export function writtenAdjustments(
+  executed: RunResult['executed'],
+  adjustments: readonly Adjustment[],
+): Adjustment[] {
+  return adjustments.filter(adjustment => wasWritten(executed, adjustment))
+}
+
 function wasWritten(
   executed: RunResult['executed'],
   adjustment: Adjustment,

@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import yaml from 'js-yaml'
 import { PLUGIN_API_VERSION } from '@opennest/devices'
-import plugin, { HA_CONFIG_SCHEMA, HADriver } from './index.js'
+import plugin, {
+  HA_APPROVAL_CONFIG_SCHEMA,
+  HA_CONFIG_SCHEMA,
+  HADriver,
+} from './index.js'
 
 const INVENTORY_URL = new URL('../examples/inventory.ha.yaml', import.meta.url)
 
@@ -13,6 +17,10 @@ describe('@opennest/plugin-homeassistant', () => {
     expect(plugin.drivers.map(d => d.name)).toEqual(['homeassistant'])
     expect(plugin.drivers[0]!.create()).toBeInstanceOf(HADriver)
     expect(plugin.drivers[0]!.configSchema).toBe(HA_CONFIG_SCHEMA)
+    expect(plugin.approvalChannels.map(c => c.name)).toEqual(['homeassistant'])
+    expect(plugin.approvalChannels[0]!.configSchema).toBe(
+      HA_APPROVAL_CONFIG_SCHEMA,
+    )
   })
 
   it('the config schema accepts the example inventory and marks the token as a secret', () => {

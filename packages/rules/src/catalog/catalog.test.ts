@@ -437,6 +437,36 @@ describe('catalog middlewares', () => {
     ])
   })
 
+  it('marks an ask with approval, its route and the rule name', async () => {
+    const h = harness(log => [
+      askRule(base(log, 'rule:door-pin', 'device.type == door'), {
+        question: {
+          type: 'text_input',
+          message: compileTemplate('PIN for {device}?'),
+          scope: 'statement',
+        },
+        expect: { equals: '2468' },
+        onMismatch: { block: 'wrong answer' },
+        approval: {
+          level: 'out_of_band_code',
+          secret: true,
+          route: { approvers: ['alice'] },
+        },
+      }),
+    ])
+    const asked = await h.run('door[entrance].unlock()')
+    expect(asked.interaction).toMatchObject({
+      type: 'text_input',
+      message: 'PIN for Entrance Door?',
+      approval: {
+        level: 'out_of_band_code',
+        secret: true,
+        route: { approvers: ['alice'] },
+        rule: 'rule:door-pin',
+      },
+    })
+  })
+
   function doorPin(onMismatch?: { block: string }) {
     return harness(log => [
       askRule(

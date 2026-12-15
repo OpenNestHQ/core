@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import type { ResumeAnswer } from '@opennest/sdk'
 import {
   emptyInputSchema,
   respondInputSchema,
   runDslInputSchema,
 } from './schemas.js'
 import type { RespondAnswer } from './schemas.js'
+import type { RuntimeAnswer } from './runtime.js'
 
-// Type-level drift check: RespondAnswer must be assignable to the SDK's
-// ResumeAnswer without casts, otherwise the build fails.
-const assignable = (answer: RespondAnswer): ResumeAnswer => answer
+// Type-level drift check: RespondAnswer must be assignable to the runtime's
+// RuntimeAnswer without casts, otherwise type-checking fails.
+const assignable = (answer: RespondAnswer): RuntimeAnswer => answer
 void assignable
 
 describe('respondInputSchema', () => {
@@ -20,10 +20,29 @@ describe('respondInputSchema', () => {
     { type: 'number_input', value: 42 },
     { type: 'choice', value: 'a' },
     { type: 'action_parameter', values: { volume: '20' } },
+    { type: 'approval' },
+    { type: 'approval', code: '012345' },
   ]
 
   it.each(variants)('accepts the $type variant', response => {
     expect(respondInputSchema.parse({ response })).toEqual({ response })
+  })
+
+  it.each(['12ab', '12345', '1234567', ' 012345', ''])(
+    'rejects the approval code %j',
+    code => {
+      expect(
+        respondInputSchema.safeParse({ response: { type: 'approval', code } })
+          .success,
+      ).toBe(false)
+    },
+  )
+
+  it('strips an agent-supplied confirmed from an approval answer', () => {
+    const parsed = respondInputSchema.parse({
+      response: { type: 'approval', confirmed: true },
+    })
+    expect(parsed.response).toStrictEqual({ type: 'approval' })
   })
 
   it('rejects an unknown variant', () => {

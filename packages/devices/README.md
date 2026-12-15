@@ -100,7 +100,7 @@ interface DeviceDriver {
 program run issuing the call, and `signal` is an `AbortSignal` for that call.
 
 **Abort rule:** the signal aborts **reads** at any time. A **write** already
-sent is never aborted — the signal is only checked *before* sending.
+sent is never aborted — the signal is only checked _before_ sending.
 
 #### Optional methods
 
@@ -120,8 +120,8 @@ sent is never aborted — the signal is only checked *before* sending.
 
 ### Drivers
 
-| Driver | Description |
-|---|---|
+| Driver       | Description                                                                             |
+| ------------ | --------------------------------------------------------------------------------------- |
 | `MockDriver` | In-memory driver for testing. Properties stored in a `Map`. Supports `seed(id, props)`. |
 
 `MockDriver` is also exported from the `@opennest/devices/drivers/mock` subpath, which browser bundles can import without pulling in Node built-ins.
@@ -263,6 +263,22 @@ const plugin = {
 export default plugin
 ```
 
+A plugin may also provide human approval channels with `approvalChannels:
+[{ name, create({ config, inventory }), configSchema? }]`; `create` returns an
+`ApprovalChannelInstance`: `{ channel, approvers, warnings?, verify?, start?,
+close? }`, where `channel` is a `HumanApprovalChannel` (types in
+`@opennest/lang-core`), `approvers` are the names of the people it can reach
+(used for startup checks) and `create` throws on an invalid `config`
+(`approval.channels.<name>`). `verify()` resolves to `{ errors, warnings }`,
+full messages starting with the config path: it checks the config against the
+outside world once the devices are ready, before `start`; an error stops the
+startup, and a check that cannot run reports a warning. Channel error messages
+(from `request`, `verify`, ...) may be printed on stderr: they must not contain
+secrets.
+`registry.getApprovalChannelFactories()` lists the factories by name; two
+providers of one name, or the reserved name `elicitation`, throw a
+`PluginLoadError`. `apiVersion` stays `1`: `approvalChannels` is optional.
+
 Each driver entry may declare a `configSchema` (JSON Schema of
 `drivers.<name>`), returned by `getDriverSchemas()` and never enforced. An
 invalid plugin, a failed import or two providers of the same driver name
@@ -272,17 +288,17 @@ known one).
 
 ## Exports
 
-| Export | Kind | Description |
-|---|---|---|
-| `DeviceRegistry` | class | YAML → Device factory |
-| `MockDriver` | class | In-memory mock driver |
-| `PLUGIN_API_VERSION` | constant | Plugin API version a plugin must declare (`1`) |
-| `PluginLoadError` | class | A plugin could not be imported, checked or used |
-| `extractPromptDefinitions` | function | Inventory → `PromptDefinitions` (used by `getPromptDefinitions()`) |
-| `DeviceDriver`, `DriverRuntimeContext` | types | Driver interface and per-call runtime context |
-| `OpenNestPlugin`, `DriverPluginEntry`, `DeviceRegistryOptions` | types | Plugin contract and registry options |
-| `PluginProvenance`, `SkippedCandidate` | types | Result of `getPluginProvenance()` |
-| `PromptDefinitions` | type | Device types, rooms, owners and tags for prompt generation |
-| `Device`, `DeviceEntry`, `InventoryYaml` | types | Device and inventory types |
-| `DevicePropertyConfig`, `ActionParameterConfig`, `ActionEntryConfig`, `DriverGlobalConfig` | types | Inventory entry configs |
-| `DeviceTypeDefinition`, `OwnerTypeDefinition`, `TagTypeDefinition`, `InventoryDefinitions` | types | Inventory definitions |
+| Export                                                                                                                  | Kind     | Description                                                        |
+| ----------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------ |
+| `DeviceRegistry`                                                                                                        | class    | YAML → Device factory                                              |
+| `MockDriver`                                                                                                            | class    | In-memory mock driver                                              |
+| `PLUGIN_API_VERSION`                                                                                                    | constant | Plugin API version a plugin must declare (`1`)                     |
+| `PluginLoadError`                                                                                                       | class    | A plugin could not be imported, checked or used                    |
+| `extractPromptDefinitions`                                                                                              | function | Inventory → `PromptDefinitions` (used by `getPromptDefinitions()`) |
+| `DeviceDriver`, `DriverRuntimeContext`                                                                                  | types    | Driver interface and per-call runtime context                      |
+| `OpenNestPlugin`, `DriverPluginEntry`, `ApprovalChannelPluginEntry`, `ApprovalChannelInstance`, `DeviceRegistryOptions` | types    | Plugin contract and registry options                               |
+| `PluginProvenance`, `SkippedCandidate`                                                                                  | types    | Result of `getPluginProvenance()`                                  |
+| `PromptDefinitions`                                                                                                     | type     | Device types, rooms, owners and tags for prompt generation         |
+| `Device`, `DeviceEntry`, `InventoryYaml`                                                                                | types    | Device and inventory types                                         |
+| `DevicePropertyConfig`, `ActionParameterConfig`, `ActionEntryConfig`, `DriverGlobalConfig`                              | types    | Inventory entry configs                                            |
+| `DeviceTypeDefinition`, `OwnerTypeDefinition`, `TagTypeDefinition`, `InventoryDefinitions`                              | types    | Inventory definitions                                              |

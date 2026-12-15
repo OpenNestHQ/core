@@ -1,5 +1,6 @@
 import type { Middleware, PlannedAction } from './types.js'
 import { PauseSignal, BlockSignal } from './types.js'
+import { describeArgs, describeValue } from './describe.js'
 
 let nextId = 0
 
@@ -7,7 +8,7 @@ function generateId(): string {
   return `confirm_${++nextId}`
 }
 
-function defaultMessage(action: PlannedAction): string {
+export function defaultMessage(action: PlannedAction): string {
   const device = action.device
   const label = `${device.name} (${device.type} in ${device.room})`
 
@@ -23,25 +24,7 @@ function defaultMessage(action: PlannedAction): string {
   }
 }
 
-function describeArgs(
-  args?: Record<string, import('@opennest/lang-core').Value>,
-): string {
-  if (!args) return ''
-  return Object.entries(args)
-    .map(([name, value]) => `${name}=${describeValue(value)}`)
-    .join(', ')
-}
-
-function describeValue(value: unknown): string {
-  if (typeof value !== 'object' || value === null) return String(value)
-  const v = value as { kind?: string; value?: unknown }
-  if (v.kind === 'power') return v.value as string
-  if (v.kind === 'number') return String(v.value)
-  if (v.kind === 'string') return `"${v.value as string}"`
-  return String(v.value ?? value)
-}
-
-function propertyOrMethod(action: PlannedAction): string {
+export function propertyOrMethod(action: PlannedAction): string {
   switch (action.kind) {
     case 'set_property':
     case 'read_property':
@@ -97,7 +80,7 @@ export function createConfirmationMiddleware(
   return mw
 }
 
-function fingerprint(action: PlannedAction): string {
+export function fingerprint(action: PlannedAction): string {
   const base = `${action.device.id}::${action.kind}::${propertyOrMethod(action)}`
   if (action.kind === 'invoke_action' && action.args) {
     return `${base}::${JSON.stringify(action.args)}`

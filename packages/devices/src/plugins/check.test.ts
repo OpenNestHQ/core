@@ -159,3 +159,27 @@ describe('assertDriver', () => {
     expect(message).not.toContain('"close"')
   })
 })
+
+describe('assertPlugin approvalChannels', () => {
+  const create = () => ({ channel: {}, approvers: [] })
+
+  it('accepts a plugin with only approval channels', () => {
+    const value = plugin({ approvalChannels: [{ name: 'push', create }] })
+    expect(assertPlugin(value, source)).toBe(value)
+  })
+
+  it.each([
+    ['not an array', {}],
+    ['not an object', ['push']],
+    ['no create', [{ name: 'push' }]],
+    ['non-string name', [{ name: 3, create }]],
+    ['empty name', [{ name: '', create }]],
+    ['reserved name', [{ name: 'elicitation', create }]],
+    ['unknown key', [{ name: 'push', create, extra: 1 }]],
+    ['bad configSchema', [{ name: 'push', create, configSchema: [] }]],
+  ])('rejects %s', (_label, approvalChannels) => {
+    expect(() => assertPlugin(plugin({ approvalChannels }), source)).toThrow(
+      PluginLoadError,
+    )
+  })
+})
