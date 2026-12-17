@@ -432,7 +432,7 @@ describe('toToolResult', () => {
       expect(reported(1, 'on')).toBeUndefined()
     })
 
-    it('reports the rewrites written before an error on the failed result', () => {
+    it('reports the statements and rewrites of this program written before an error', () => {
       const result = toToolResult(
         runResult({
           status: 'error',
@@ -447,6 +447,7 @@ describe('toToolResult', () => {
       expect(result).toStrictEqual({
         status: 'failed',
         error: { code: 'execution_failed', message: 'Blocked' },
+        executed: withPower(false),
         adjustments: [rewrite('off')],
       })
     })

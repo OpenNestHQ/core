@@ -349,6 +349,7 @@ type ToolResult =
   | {
       status: 'failed'
       error: { code: string; message: string; hint?: string }
+      executed?: RunResultSummary['executed'] // execution_failed only
     }
 ```
 
@@ -357,7 +358,7 @@ type ToolResult =
 - `waiting_for_user` — execution is suspended until the user answers `interaction`.
 - `waiting_for_approval` — execution is suspended until the user approves through their own channel (see [Approval](#approval)).
 - `blocked` — the call is not allowed in the current state (see error codes).
-- `failed` — the call failed; `error.code` is one of the codes below.
+- `failed` — the call failed; `error.code` is one of the codes below. On `execution_failed`, `executed` lists the statements of this program that ran before the failure (present only when there are some): their writes happened, so they must not be run again.
 
 ### InteractionPrompt
 
@@ -426,7 +427,7 @@ Retryable state errors can be repeated up to `OPENNEST_MAX_FAILED_RESUMES` times
 ## Interaction protocol
 
 1. Call `run_dsl` with a HomeDSL program.
-2. If the result is `completed`, you are done. If it is `failed`, fix the program using `error.message` and call `run_dsl` again.
+2. If the result is `completed`, you are done. If it is `failed`, fix the program using `error.message` and call `run_dsl` again, leaving out the statements listed in `executed` (they already ran).
 3. If the result is `waiting_for_user` (for example an ambiguous device, a confirmation or a missing parameter), **relay `interaction.prompt` to the user** and wait for their answer. Do not guess it.
 4. Call `respond` with the answer whose `type` matches `interaction.type` (e.g. `{ "response": { "type": "device_selection", "deviceId": "light_living_room_2" } }`).
 5. The result of `respond` may be `completed`, `failed`, or another `waiting_for_user` — repeat from step 3.
