@@ -39,12 +39,21 @@ export const EVENT_VERIFY_TIMEOUT_MS = 5000
 /** Longest wait of `whenReady()` for the websocket to authenticate. */
 export const READY_TIMEOUT_MS = 15_000
 
+/**
+ * How long an entity written by the driver is read over REST (uncached)
+ * when no push update arrives for it, e.g. a write that changed nothing.
+ */
+export const WRITE_SETTLE_MS = 5000
+
 export class HADriver implements DeviceDriver {
   readonly name = 'homeassistant'
   private baseUrl = ''
   private token = ''
   private wsClient: HAWebSocketClient | null = null
   private entityStates = new Map<string, Record<string, unknown>>()
+  // Entities written by the driver and not yet confirmed by a push update:
+  // entity id → time after which the store is trusted again.
+  private pendingWrites = new Map<string, number>()
   private entityListeners = new Map<string, Set<() => void>>()
   private stateCache = new Map<
     string,
@@ -86,6 +95,7 @@ export class HADriver implements DeviceDriver {
     })
     this.wsClient.onReady(() => {
       this.entityStates.clear()
+      this.pendingWrites.clear()
       this.subscribeEntityStates()
     })
     this.wsClient.start()
@@ -471,14 +481,12 @@ export class HADriver implements DeviceDriver {
     }
     if (isRecord(event['c'])) {
       for (const [entityId, diff] of Object.entries(event['c'])) {
-        // A `c` delta can arrive for an entity we dropped from the store after
-        // a write (invalidateEntityState); the delta cannot be merged without
-        // a base, but the listener must still fire so the runtime re-reads via
-        // getProperty (which falls back to REST).
+        // A `c` delta for an entity missing from the store cannot be merged
+        // without a base; the listener still fires and the re-read falls back
+        // to REST.
         affected.add(entityId)
         const current = this.entityStates.get(entityId)
-        if (!current) continue
-        applyStateDiff(current, diff)
+        if (current) applyStateDiff(current, diff)
       }
     }
     if (Array.isArray(event['r'])) {
@@ -488,6 +496,12 @@ export class HADriver implements DeviceDriver {
           affected.add(entityId)
         }
       }
+    }
+    for (const entityId of affected) {
+      // HA pushed a newer state: a write it follows is settled, and a state
+      // cached over REST before it is stale.
+      this.pendingWrites.delete(entityId)
+      this.stateCache.delete(entityId)
     }
     for (const entityId of affected) {
       const listeners = this.entityListeners.get(entityId)
@@ -533,14 +547,19 @@ export class HADriver implements DeviceDriver {
   // State resolution chain, most to least preferred:
   // 1. live store fed by `subscribe_entities` push events (read only while the
   //    websocket is ready; `unavailable`/`unknown` states are stored as-is)
-  // 2. REST fetchState fallback, for a socket that is down or an entity that
+  // 2. REST, uncached, for an entity written by the driver and not yet
+  //    confirmed by a push update (see pendingWrites)
+  // 3. REST fetchState fallback, for a socket that is down or an entity that
   //    is missing from the store
-  // 3. per-program TTL cache inside fetchState — last resort before the HA
+  // 4. per-program TTL cache inside fetchState — last resort before the HA
   //    REST API is hit
   private resolveState(
     entityId: string,
     runtime?: DriverRuntimeContext,
   ): Promise<Record<string, unknown>> {
+    if (this.isWritePending(entityId)) {
+      return this.fetchStateRemote(entityId, runtime?.signal)
+    }
     if (this.wsClient?.isReady()) {
       const live = this.entityStates.get(entityId)
       if (live) return Promise.resolve(live)
@@ -548,17 +567,25 @@ export class HADriver implements DeviceDriver {
     return this.fetchState(entityId, runtime)
   }
 
-  // The push feed can lag behind HA right after a write, so drop only the
-  // entities the call may have touched from the live store. When the scope
-  // cannot be determined (action without an entity_id target, or any script
-  // write), fall back to dropping everything to guarantee no stale read.
+  private isWritePending(entityId: string): boolean {
+    const until = this.pendingWrites.get(entityId)
+    if (until === undefined) return false
+    if (Date.now() < until) return true
+    this.pendingWrites.delete(entityId)
+    return false
+  }
+
+  // The push feed can lag behind HA right after a write, so the entities the
+  // call may have touched are read over REST until a push update confirms
+  // them (or WRITE_SETTLE_MS passes). They stay in the store, so the update
+  // that follows the write can be merged. When the scope cannot be determined
+  // (action without an entity_id target, or any script write), every entity
+  // of the store is marked.
   private invalidateEntityState(entityIds: string[]): void {
-    if (entityIds.length === 0) {
-      this.entityStates.clear()
-      return
-    }
-    for (const entityId of entityIds) {
-      this.entityStates.delete(entityId)
+    const until = Date.now() + WRITE_SETTLE_MS
+    const marked = entityIds.length === 0 ? this.entityStates.keys() : entityIds
+    for (const entityId of marked) {
+      this.pendingWrites.set(entityId, until)
     }
   }
 

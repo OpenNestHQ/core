@@ -190,10 +190,15 @@ Notes:
    program run, the same entity is fetched at most once per TTL window
    (reads outside a program run bypass the cache).
 
-After any write (set or action) the entities the call may have touched are
-dropped from the store and the REST cache is cleared, so the next read is
-never stale. When the write scope cannot be determined (script writes,
-service calls without an `entity_id` target) the whole store is dropped.
+After any write (set or action) the REST cache is cleared and the entities
+the call may have touched are read over REST, **uncached**, until a push
+update for them arrives (or 5 s pass, e.g. a write that changed nothing).
+They stay in the store, so that push update is merged and later reads are
+served from the store again. A push update also drops the entity from the
+REST cache. This is what lets the VM's event verification see the new state
+when HA applies a write after the immediate read. When the write scope
+cannot be determined (script writes, service calls without an `entity_id`
+target) every entity of the store is treated that way.
 
 The websocket client heartbeats (`ping` every 30 s, commands time out after
 10 s) and reconnects with an exponential backoff (1 s doubling up to 30 s).
