@@ -65,7 +65,7 @@ jobs:
     permissions:
       # GitHub writes (branch, pull request, tags, releases) use the App token.
       contents: read
-      # npm provenance now, Trusted Publishing (OIDC) later.
+      # npm Trusted Publishing (OIDC) and provenance.
       id-token: write
     steps:
       - name: Checkout
@@ -85,12 +85,9 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: '.nvmrc'
-          # Writes the .npmrc that reads NODE_AUTH_TOKEN. Remove this line
-          # together with NODE_AUTH_TOKEN when switching to Trusted Publishing:
-          # with this line and no token, setup-node exports a dummy
-          # NODE_AUTH_TOKEN, which pnpm uses if the OIDC exchange fails, and the
-          # registry error is then misleading.
-          registry-url: https://registry.npmjs.org
+          # No `registry-url`: it would write an .npmrc reading NODE_AUTH_TOKEN
+          # and export a dummy token, which pnpm would use if the OIDC exchange
+          # failed, making the registry error misleading.
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -121,20 +118,11 @@ jobs:
           publish-script: pnpm run release
           pr-title: 'chore(release): version packages'
           commit-message: 'chore(release): version packages'
+        # npm Trusted Publishing: `pnpm publish` exchanges the job's OIDC token
+        # (`id-token: write`) for a short-lived npm token. Each package has a
+        # trusted publisher on npmjs.com for `OpenNestHQ/core`, `release.yml`.
+        # There is no npm token in this workflow (see docs/releasing.md).
         env:
-          # Temporary, for the first publication: the npm CLI docs state that a
-          # package must already exist on npm to configure its trusted
-          # publisher with `npm trust`
-          # (https://docs.npmjs.com/cli/v11/commands/npm-trust#prerequisites);
-          # the npmjs.com form is expected to require the same. To switch, follow
-          # docs/releasing.md: it removes this line and `registry-url` above,
-          # configures the publishers (workflow file `release.yml`,
-          # `npm publish` allowed), releases, then deletes the NPM_TOKEN secret.
-          # pnpm already prefers OIDC over this token whenever the exchange
-          # succeeds.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          # PNPM_CONFIG_PROVENANCE is what makes pnpm 11 sign the packages: it
-          # ignores `publishConfig.provenance`. NPM_CONFIG_PROVENANCE is kept
-          # as planned for npm, but is inert under pnpm 11.
-          NPM_CONFIG_PROVENANCE: true
+          # What makes pnpm 11 sign the packages: it ignores
+          # `publishConfig.provenance`.
           PNPM_CONFIG_PROVENANCE: true
