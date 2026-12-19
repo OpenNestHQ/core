@@ -1,6 +1,6 @@
 {
   "name": "@opennest/rules",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "OpenNest rules — operator-configured middlewares and their rule language, declared in the YAML inventory",
   "keywords": [
     "opennest",
