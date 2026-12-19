@@ -121,7 +121,16 @@ export type ToolResult =
       status: 'blocked'
       error: { code: BlockedCode; message: string; interactionType?: string }
     }
-  | { status: 'failed'; error: ToolError; adjustments?: Adjustment[] }
+  | {
+      status: 'failed'
+      error: ToolError
+      /**
+       * Statements of this program that ran before the failure (only on
+       * `execution_failed`, only when non-empty). Their writes happened.
+       */
+      executed?: RunResultSummary['executed']
+      adjustments?: Adjustment[]
+    }
 
 export function toMissingParameterSummary(
   param: MissingParameter,
@@ -263,13 +272,15 @@ export function toToolResult(
 
   if (result.status === 'error' || result.errors.length > 0) {
     const message = result.errors.map(error => error.message).join('; ')
-    // Rewrites written before the failing statement are still reported.
+    // Statements and rewrites written before the failing statement are still
+    // reported: their writes happened.
     return {
       status: 'failed',
       error: {
         code: 'execution_failed',
         message: message === '' ? 'Execution failed' : message,
       },
+      ...(executed.length > 0 ? { executed } : {}),
       ...(adjustments.length > 0 ? { adjustments } : {}),
     }
   }

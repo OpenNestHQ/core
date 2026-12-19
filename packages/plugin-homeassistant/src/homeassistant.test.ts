@@ -4,6 +4,7 @@ import {
   STATE_CACHE_TTL_MS,
   EVENT_VERIFY_TIMEOUT_MS,
   READY_TIMEOUT_MS,
+  WRITE_SETTLE_MS,
 } from './homeassistant.js'
 
 function mockFetch(
@@ -2982,6 +2983,101 @@ describe('HADriver', () => {
       await driver.close()
     })
 
+    it('should see the new state on the push update that follows a write', async () => {
+      // Sequence of the VM event verification after a write, in one program:
+      // write → immediate read → push update → re-read. The immediate read
+      // must not be cached for the program, or the re-read returns it again.
+      vi.stubGlobal('WebSocket', RealtimeWs)
+      const { driver, ws, subId } = await initRealtimeDriver()
+      ws.addEntities(subId, { 'switch.test': compressed('off') })
+
+      // HA has not applied the write yet when the immediate read arrives.
+      let haState = 'off'
+      let stateFetches = 0
+      mockFetch((url, init) => {
+        if (init?.method === 'POST') return jsonResponse([])
+        stateFetches++
+        return jsonResponse({ state: haState, attributes: {} })
+      })
+      const runtime = { programId: 'program-1' }
+      const config = {
+        properties: { power: { type: 'boolean', entity: 'switch.test' } },
+      }
+
+      await driver.setProperty('d1', 'power', true, config, runtime)
+      expect(await driver.getProperty('d1', 'power', config, runtime)).toBe(
+        false,
+      )
+
+      let notified = 0
+      driver.subscribeProperty!('d1', 'power', config, () => notified++)
+      haState = 'on'
+      ws.changeEntities(subId, {
+        'switch.test': { '+': { s: 'on', lc: 2000, lu: 2000 } },
+      })
+      expect(notified).toBe(1)
+
+      expect(await driver.getProperty('d1', 'power', config, runtime)).toBe(
+        true,
+      )
+      // The update was merged into the store: no REST read for it.
+      expect(stateFetches).toBe(1)
+      await driver.close()
+    })
+
+    it('should serve a written entity from the store again once a push update confirms it', async () => {
+      vi.stubGlobal('WebSocket', RealtimeWs)
+      const { driver, ws, subId } = await initRealtimeDriver()
+      ws.addEntities(subId, { 'switch.test': compressed('off') })
+
+      let stateFetches = 0
+      mockFetch((url, init) => {
+        if (init?.method === 'POST') return jsonResponse([])
+        stateFetches++
+        return jsonResponse({ state: 'off', attributes: {} })
+      })
+
+      await driver.setProperty('d1', 'power', true, deviceConfig)
+      ws.changeEntities(subId, {
+        'switch.test': { '+': { s: 'on', lc: 2000, lu: 2000 } },
+      })
+      ws.changeEntities(subId, {
+        'switch.test': { '+': { s: 'off', lc: 3000, lu: 3000 } },
+      })
+
+      expect(await driver.getProperty('d1', 'power', deviceConfig)).toBe(false)
+      expect(stateFetches).toBe(0)
+      await driver.close()
+    })
+
+    it('should trust the store again when no push update follows a write', async () => {
+      vi.stubGlobal('WebSocket', RealtimeWs)
+      const { driver, ws, subId } = await initRealtimeDriver()
+      ws.addEntities(subId, { 'switch.test': compressed('on') })
+
+      let stateFetches = 0
+      mockFetch((url, init) => {
+        if (init?.method === 'POST') return jsonResponse([])
+        stateFetches++
+        return jsonResponse({ state: 'on', attributes: {} })
+      })
+
+      // Turning on a switch that is already on: HA pushes nothing.
+      await driver.setProperty('d1', 'power', true, deviceConfig)
+      expect(await driver.getProperty('d1', 'power', deviceConfig)).toBe(true)
+      expect(stateFetches).toBe(1)
+
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.setSystemTime(Date.now() + WRITE_SETTLE_MS + 1)
+        expect(await driver.getProperty('d1', 'power', deviceConfig)).toBe(true)
+        expect(stateFetches).toBe(1)
+      } finally {
+        vi.useRealTimers()
+      }
+      await driver.close()
+    })
+
     it('should merge attribute changes and removals from change deltas', async () => {
       vi.stubGlobal('WebSocket', RealtimeWs)
       const { driver, ws, subId } = await initRealtimeDriver()
@@ -3174,7 +3270,7 @@ describe('HADriver', () => {
       await driver.close()
     })
 
-    it('should clear the whole store after a set by script (unknown scope)', async () => {
+    it('should read every entity over REST after a set by script (unknown scope)', async () => {
       vi.stubGlobal('WebSocket', RealtimeWs)
       const { driver, ws, subId } = await initRealtimeDriver()
       ws.addEntities(subId, {
@@ -3213,7 +3309,7 @@ describe('HADriver', () => {
       await driver.close()
     })
 
-    it('should drop the declared target entities of a set service call', async () => {
+    it('should read the declared target entities of a set service call over REST', async () => {
       vi.stubGlobal('WebSocket', RealtimeWs)
       const { driver, ws, subId } = await initRealtimeDriver()
       ws.addEntities(subId, {
@@ -3251,7 +3347,7 @@ describe('HADriver', () => {
       await driver.close()
     })
 
-    it('should clear the whole store after an action by script (unknown scope)', async () => {
+    it('should read every entity over REST after an action by script (unknown scope)', async () => {
       vi.stubGlobal('WebSocket', RealtimeWs)
       const { driver, ws, subId } = await initRealtimeDriver()
       ws.addEntities(subId, {
