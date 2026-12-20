@@ -2,12 +2,64 @@ import { isRecord } from './binding.js'
 
 // Declared value contract of a HA property: the OpenNest-facing `type`, the
 // allowed OpenNest `values`, the HA → OpenNest `map` and its explicit set
-// counterpart `map_set`.
+// counterpart `map_set`, and the linear conversion between the HA `scale`
+// and the OpenNest `range` of a number property. `range` and `scale` are raw
+// YAML here: they are only used when both are valid pairs (see scalePair).
 export interface HAValueContract {
   type?: 'boolean' | 'number' | 'string'
   values?: string[]
   map?: Record<string, unknown>
   map_set?: Record<string, unknown>
+  range?: unknown
+  scale?: unknown
+}
+
+// A `[min, max]` pair of finite numbers with min < max, or undefined.
+export function scalePair(value: unknown): [number, number] | undefined {
+  if (!Array.isArray(value) || value.length !== 2) return undefined
+  const [min, max] = value as unknown[]
+  if (typeof min !== 'number' || typeof max !== 'number') return undefined
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min >= max) {
+    return undefined
+  }
+  return [min, max]
+}
+
+// The HA scale and the OpenNest range of a contract, when both are usable.
+function linearScale(
+  contract: HAValueContract,
+): { ha: [number, number]; on: [number, number] } | undefined {
+  const ha = scalePair(contract.scale)
+  const on = scalePair(contract.range)
+  return ha && on ? { ha, on } : undefined
+}
+
+// HA → OpenNest: rounded to the nearest integer. A HA value strictly above
+// the scale minimum never reads as the range minimum (a light on at 1/255 is
+// 1 %, not 0 %). Values outside the scale are converted, not clamped.
+function scaleToRange(
+  value: number,
+  ha: [number, number],
+  on: [number, number],
+): number {
+  const ratio = (value - ha[0]) / (ha[1] - ha[0])
+  const out = Math.round(on[0] + ratio * (on[1] - on[0]))
+  return value > ha[0] && out <= on[0] ? on[0] + 1 : out
+}
+
+// OpenNest → HA: an integer when the HA scale is at least as wide as the
+// range (0–255 for 0–100), otherwise 6 decimals (0–1), which removes float
+// noise. Either way the get conversion reads the written value back.
+function rangeToScale(
+  value: number,
+  ha: [number, number],
+  on: [number, number],
+): number {
+  const ratio = (value - on[0]) / (on[1] - on[0])
+  const out = ha[0] + ratio * (ha[1] - ha[0])
+  return ha[1] - ha[0] >= on[1] - on[0]
+    ? Math.round(out)
+    : Math.round(out * 1e6) / 1e6
 }
 
 type DeclaredType = NonNullable<HAValueContract['type']>
@@ -38,6 +90,10 @@ export function mapGetValue(
   if (type !== undefined) {
     out = coerceToType(out, type, prefix)
   }
+  const linear = linearScale(contract)
+  if (linear !== undefined && typeof out === 'number') {
+    out = scaleToRange(out, linear.ha, linear.on)
+  }
   const values = contract.values
   if (Array.isArray(values) && (map !== undefined || type !== undefined)) {
     if (typeof out !== 'string' || !values.includes(out)) {
@@ -61,6 +117,11 @@ export function mapSetValue(
   contract: HAValueContract,
   prefix: string,
 ): unknown {
+  // A scaled property has no maps nor values (rejected at load time).
+  const linear = linearScale(contract)
+  if (linear !== undefined && typeof value === 'number') {
+    return rangeToScale(value, linear.ha, linear.on)
+  }
   const values = contract.values
   if (Array.isArray(values)) {
     if (typeof value !== 'string' || !values.includes(value)) {
