@@ -335,12 +335,18 @@ properties:
       key: brightness
 ```
 
-- A read is rounded to the nearest integer; a HA value above the scale
-  minimum never reads as the range minimum (a light on at 1/255 reads 1,
-  not 0). A value written is an integer when the HA scale is at least as
-  wide as the range, otherwise it keeps up to 6 decimals; either way it
-  reads back as the value written, so state verification compares
-  correctly. Values outside the scale are converted, not clamped.
+- A read is rounded to the nearest integer, so use a `range` with integer
+  bounds (such as 0–100); a HA value above the scale minimum never reads as
+  the range minimum (a light on at 1/255 reads 1, not 0). A value written is
+  an integer when the HA scale is at least as wide as the range, otherwise
+  it keeps up to 6 decimals. An **integer** value reads back as written, so
+  state verification compares correctly; a decimal one (`33.5`) reads back
+  rounded and verification reports a mismatch. Values outside the scale are
+  converted, not clamped.
+- Brightness `0` on a light: HA's `light.turn_on` with brightness 0 switches
+  the light off, and an off light reports no brightness (`null`). Writing 0
+  therefore turns the light off and its verification ends in a mismatch
+  after the timeout. Use `power = off` to switch a light off.
 - `scale` needs `type: number` and a `range`, both `[min, max]` with
   `min < max`, and cannot be combined with `map`, `map_set` or `values`.
 - Volume works the same way: `media_player` `volume_level` is 0–1, so
