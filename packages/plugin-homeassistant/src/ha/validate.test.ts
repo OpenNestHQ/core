@@ -758,3 +758,64 @@ describe('validateDeviceBindings — non-binding shapes', () => {
     expectValid(undefined)
   })
 })
+
+describe('validateDeviceBindings — scale', () => {
+  const scaled = (contract: Record<string, unknown>) => ({
+    properties: {
+      brightness: {
+        entity: 'light.a',
+        get: { kind: 'attribute', attribute: 'brightness' },
+        set: { kind: 'service', service: 'light.turn_on', key: 'brightness' },
+        ...contract,
+      },
+    },
+  })
+
+  it('should accept a number property with a range and a scale', () => {
+    expectValid(scaled({ type: 'number', range: [0, 100], scale: [0, 255] }))
+    expectValid(scaled({ type: 'number', range: [0, 100], scale: [0, 1] }))
+  })
+
+  it('should throw when the property is not a number', () => {
+    expectInvalid(
+      scaled({ range: [0, 100], scale: [0, 255] }),
+      /scale requires type "number"/,
+    )
+    expectInvalid(
+      scaled({ type: 'string', range: [0, 100], scale: [0, 255] }),
+      /scale requires type "number"/,
+    )
+  })
+
+  it('should throw when the range is missing', () => {
+    expectInvalid(
+      scaled({ type: 'number', scale: [0, 255] }),
+      /scale requires a range/,
+    )
+  })
+
+  it('should throw on a malformed scale or range', () => {
+    for (const scale of [[255, 0], [0], 'x']) {
+      expectInvalid(
+        scaled({ type: 'number', range: [0, 100], scale }),
+        /scale must be \[min, max\]/,
+      )
+    }
+    expectInvalid(
+      scaled({ type: 'number', range: [100, 0], scale: [0, 255] }),
+      /range must be \[min, max\]/,
+    )
+  })
+
+  it('should throw when combined with a map', () => {
+    expectInvalid(
+      scaled({
+        type: 'number',
+        range: [0, 100],
+        scale: [0, 255],
+        map: { '255': 100 },
+      }),
+      /scale cannot be combined with map, map_set or values/,
+    )
+  })
+})
