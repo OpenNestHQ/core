@@ -1,5 +1,5 @@
 import { isRecord, PLACEHOLDER_RE, setConsumesValue } from './binding.js'
-import { coerceToType, declaredType } from './values.js'
+import { coerceToType, declaredType, scalePair } from './values.js'
 import type {
   HAActionStrategy,
   HAGetStrategy,
@@ -178,6 +178,35 @@ function validateValueMaps(raw: Record<string, unknown>, fail: Failer): void {
         `map is not bijective (${conflict.keys.map(key => `"${key}"`).join(', ')} all map to ${quote(conflict.target)}): declare an explicit "map_set" for the set direction`,
       )
     }
+  }
+  validateScale(raw, type, fail)
+}
+
+// `scale` is the HA side of a linear conversion whose OpenNest side is the
+// property's `range`: both must be usable pairs, on a number property, and
+// the conversion replaces value maps (no defined order between them).
+function validateScale(
+  raw: Record<string, unknown>,
+  type: ReturnType<typeof declaredType>,
+  fail: Failer,
+): void {
+  if (raw['scale'] === undefined) return
+  if (scalePair(raw['scale']) === undefined) {
+    fail('scale must be [min, max] with two finite numbers and min < max')
+  }
+  if (type !== 'number') fail('scale requires type "number"')
+  if (raw['range'] === undefined) {
+    fail('scale requires a range (the OpenNest side of the conversion)')
+  }
+  if (scalePair(raw['range']) === undefined) {
+    fail('range must be [min, max] with two finite numbers and min < max')
+  }
+  if (
+    raw['map'] !== undefined ||
+    raw['map_set'] !== undefined ||
+    raw['values'] !== undefined
+  ) {
+    fail('scale cannot be combined with map, map_set or values')
   }
 }
 

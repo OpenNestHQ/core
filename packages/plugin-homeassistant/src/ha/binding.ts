@@ -7,6 +7,8 @@ export interface HARawPropertyConfig {
   values?: string[]
   map?: Record<string, unknown>
   map_set?: Record<string, unknown>
+  range?: [number, number]
+  scale?: [number, number]
 }
 
 export interface HARawActionConfig {
