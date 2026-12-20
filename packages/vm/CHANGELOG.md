@@ -1,5 +1,14 @@
 # @opennest/vm
 
+## 0.2.1
+
+### Patch Changes
+
+- [#38](https://github.com/OpenNestHQ/core/pull/38) [`7a93db3`](https://github.com/OpenNestHQ/core/commit/7a93db3f30cc3f7b363690f4f0061a8dd23b0e61) Thanks [@Zepoze](https://github.com/Zepoze)! - Published with npm Trusted Publishing (OIDC) instead of an access token. No code change.
+- Updated dependencies [[`7a93db3`](https://github.com/OpenNestHQ/core/commit/7a93db3f30cc3f7b363690f4f0061a8dd23b0e61)]:
+  - @opennest/lang-core@0.1.2
+  - @opennest/devices@0.2.1
+
 ## 0.2.0
 
 ### Minor Changes

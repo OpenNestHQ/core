@@ -1,6 +1,6 @@
 {
   "name": "@opennest/sdk",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "OpenNest SDK — deterministic execution facade over the HomeDSL parser, device registry, and VM",
   "keywords": [
     "opennest",

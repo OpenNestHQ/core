@@ -1,6 +1,6 @@
 {
   "name": "@opennest/plugin-homeassistant",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Home Assistant driver plugin for OpenNest (REST + websocket bindings)",
   "keywords": [
     "opennest",

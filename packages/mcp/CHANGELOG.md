@@ -1,5 +1,18 @@
 # @opennest/mcp
 
+## 0.2.1
+
+### Patch Changes
+
+- [#39](https://github.com/OpenNestHQ/core/pull/39) [`53d18c0`](https://github.com/OpenNestHQ/core/commit/53d18c0120dd6fb05dbcc9185888d9cbe8faf977) Thanks [@Zepoze](https://github.com/Zepoze)! - A `failed` result with `execution_failed` now lists in `executed` the statements of the program that ran before the failure (only when there are some). Previously a program whose later statement was blocked by a rule reported a plain failure, hiding the writes already made. The handshake instructions tell the agent to report them and not to run them again.
+
+- [#38](https://github.com/OpenNestHQ/core/pull/38) [`7a93db3`](https://github.com/OpenNestHQ/core/commit/7a93db3f30cc3f7b363690f4f0061a8dd23b0e61) Thanks [@Zepoze](https://github.com/Zepoze)! - Published with npm Trusted Publishing (OIDC) instead of an access token. No code change.
+- Updated dependencies [[`7a93db3`](https://github.com/OpenNestHQ/core/commit/7a93db3f30cc3f7b363690f4f0061a8dd23b0e61)]:
+  - @opennest/devices@0.2.1
+  - @opennest/vm@0.2.1
+  - @opennest/sdk@0.2.1
+  - @opennest/rules@0.1.1
+
 ## 0.2.0
 
 ### Minor Changes
