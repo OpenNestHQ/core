@@ -26,7 +26,8 @@ rooms:
 devices:
   # Boolean light: explicit state get + inferred set. `inferred` resolves the
   # service from the entity domain (light.turn_on / light.turn_off); it can
-  # only write booleans.
+  # only write booleans. Brightness: HA's 0–255 attribute exposed as 0–100
+  # through `scale`, read from the websocket store.
   - id: lamp_living_room
     type: light
     room: living_room
@@ -40,6 +41,18 @@ devices:
           kind: state
         set:
           kind: inferred
+      brightness:
+        type: number
+        range: [0, 100]
+        scale: [0, 255]
+        entity: light.living_room
+        get:
+          kind: attribute
+          attribute: brightness
+        set:
+          kind: service
+          service: light.turn_on
+          key: brightness
     actions: []
 
   # Speaker: attribute get + service set writing the value under a declared

@@ -259,7 +259,7 @@ through the value contract only when a `$value` placeholder actually carries
 it. Every write is followed by the invalidation described above, so the push
 store and the REST cache never serve a stale value after a write.
 
-#### Value contracts (`type`, `values`, `map`, `map_set`)
+#### Value contracts (`type`, `values`, `map`, `map_set`, `scale`)
 
 Declared on the property, shared by both formats:
 
@@ -269,6 +269,7 @@ Declared on the property, shared by both formats:
 | `values` | — | allowed OpenNest values (string contract — cannot combine with a non-string `type`) |
 | `map` | HA → OpenNest | translate raw HA values on get |
 | `map_set` | OpenNest → HA | explicit set-side translation |
+| `scale` | both | linear conversion between the HA scale and the property's `range` (number properties) |
 
 Get pipeline: `map` lookup → coercion to `type` → `values` membership. The
 membership check applies when a `map` or a `type` is declared, the coercion
@@ -313,6 +314,41 @@ properties:
   value matching no `map` key is written raw. Only strategies that actually
   write the value (`service` with a `key`, `script` with `$value`) map and
   check it; `inferred` booleans never do.
+
+Scale example — HA light brightness is 0–255, agents and rules work in
+percent. `range` is the OpenNest side (checked by the VM before a write and
+shown to the agent), `scale` the HA side:
+
+```yaml
+properties:
+  brightness:
+    type: number
+    range: [0, 100]
+    scale: [0, 255]
+    entity: light.living_room
+    get:
+      kind: attribute
+      attribute: brightness
+    set:
+      kind: service
+      service: light.turn_on
+      key: brightness
+```
+
+- A read is rounded to the nearest integer; a HA value above the scale
+  minimum never reads as the range minimum (a light on at 1/255 reads 1,
+  not 0). A value written is an integer when the HA scale is at least as
+  wide as the range, otherwise it keeps up to 6 decimals; either way it
+  reads back as the value written, so state verification compares
+  correctly. Values outside the scale are converted, not clamped.
+- `scale` needs `type: number` and a `range`, both `[min, max]` with
+  `min < max`, and cannot be combined with `map`, `map_set` or `values`.
+- Volume works the same way: `media_player` `volume_level` is 0–1, so
+  `range: [0, 100]` with `scale: [0, 1]`.
+- Prefer `scale` with an `attribute` get over a `template` get computing a
+  percentage: an attribute is pushed by the websocket (state verification
+  can wait for it), a template is rendered over REST and cannot be
+  subscribed to.
 
 Coercion example — HA sensors often report booleans as `1`/`0`:
 

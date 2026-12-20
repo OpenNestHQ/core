@@ -3078,6 +3078,57 @@ describe('HADriver', () => {
       await driver.close()
     })
 
+    it('should read and write a scaled attribute from the live store', async () => {
+      vi.stubGlobal('WebSocket', RealtimeWs)
+      const { driver, ws, subId } = await initRealtimeDriver()
+      ws.addEntities(subId, {
+        'light.test': compressed('on', { brightness: 128 }),
+      })
+
+      let stateFetches = 0
+      const serviceBodies: Record<string, unknown>[] = []
+      mockFetch((url, init) => {
+        if (init?.method === 'POST') {
+          expect(url).toContain('/api/services/light/turn_on')
+          serviceBodies.push(JSON.parse(String(init.body)))
+          return jsonResponse([])
+        }
+        stateFetches++
+        return jsonResponse({ state: 'on', attributes: { brightness: 77 } })
+      })
+      const config = {
+        properties: {
+          brightness: {
+            type: 'number',
+            range: [0, 100],
+            scale: [0, 255],
+            entity: 'light.test',
+            get: { kind: 'attribute', attribute: 'brightness' },
+            set: {
+              kind: 'service',
+              service: 'light.turn_on',
+              key: 'brightness',
+            },
+          },
+        },
+      }
+
+      expect(await driver.getProperty('d1', 'brightness', config)).toBe(50)
+      expect(stateFetches).toBe(0)
+
+      await driver.setProperty('d1', 'brightness', 30, config)
+      expect(serviceBodies).toEqual([
+        { entity_id: 'light.test', brightness: 77 },
+      ])
+
+      ws.changeEntities(subId, {
+        'light.test': { '+': { a: { brightness: 77 } } },
+      })
+      expect(await driver.getProperty('d1', 'brightness', config)).toBe(30)
+      expect(stateFetches).toBe(0)
+      await driver.close()
+    })
+
     it('should merge attribute changes and removals from change deltas', async () => {
       vi.stubGlobal('WebSocket', RealtimeWs)
       const { driver, ws, subId } = await initRealtimeDriver()
