@@ -25,6 +25,17 @@ export function scalePair(value: unknown): [number, number] | undefined {
   return [min, max]
 }
 
+/** Longest `verify_timeout` a binding may declare, in seconds. */
+export const MAX_VERIFY_TIMEOUT_S = 60
+
+// A binding's `verify_timeout` (seconds, 0 < n <= 60) in milliseconds, or
+// undefined when absent or unusable (flat configs are not load-validated).
+export function verifyTimeoutMs(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  if (value <= 0 || value > MAX_VERIFY_TIMEOUT_S) return undefined
+  return value * 1000
+}
+
 // The HA scale and the OpenNest range of a contract, when both are usable.
 function linearScale(
   contract: HAValueContract,

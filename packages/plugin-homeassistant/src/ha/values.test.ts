@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { HAValueContract } from './values.js'
-import { mapGetValue, mapSetValue, scalePair } from './values.js'
+import {
+  mapGetValue,
+  mapSetValue,
+  scalePair,
+  verifyTimeoutMs,
+} from './values.js'
 
 describe('scale', () => {
   const brightness: HAValueContract = {
@@ -82,5 +87,19 @@ describe('scalePair', () => {
     expect(scalePair(['0', 255])).toBeUndefined()
     expect(scalePair([0, Infinity])).toBeUndefined()
     expect(scalePair('x')).toBeUndefined()
+  })
+})
+
+describe('verifyTimeoutMs', () => {
+  it('converts seconds within (0, 60] to milliseconds', () => {
+    expect(verifyTimeoutMs(20)).toBe(20000)
+    expect(verifyTimeoutMs(60)).toBe(60000)
+    expect(verifyTimeoutMs(0.5)).toBe(500)
+  })
+
+  it('rejects anything else', () => {
+    for (const value of [60.5, 0, '20', undefined]) {
+      expect(verifyTimeoutMs(value)).toBeUndefined()
+    }
   })
 })
