@@ -837,16 +837,16 @@ describe('validateDeviceBindings — verify_timeout', () => {
     },
   })
   const message =
-    /verify_timeout must be a number of seconds, greater than 0 and at most 60/
+    /verify_timeout must be a number of seconds, greater than 0 and at most 30/
 
-  it('should accept a timeout in (0, 60] seconds', () => {
+  it('should accept a timeout in (0, 30] seconds', () => {
     expectValid(property(20))
-    expectValid(property(60))
+    expectValid(property(30))
     expectValid(action(10))
   })
 
   it('should throw on a timeout out of bounds or not a number', () => {
-    for (const value of [0, 60.5, '20']) {
+    for (const value of [0, 30.5, 60, '20']) {
       expectInvalid(property(value), message)
     }
     expectInvalid(action(-1), message)

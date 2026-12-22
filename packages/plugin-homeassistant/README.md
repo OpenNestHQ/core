@@ -202,7 +202,7 @@ target) every entity of the store is treated that way.
 
 After a write, the VM's event verification waits for the new state up to
 5 s by default, and runs the next statement only then. A slow device can
-declare `verify_timeout` (seconds, greater than 0 and at most 60) on a
+declare `verify_timeout` (seconds, greater than 0 and at most 30) on a
 property or on an action with `expectedEffects`, to wait longer for that
 target:
 
@@ -223,8 +223,14 @@ reports it is on (or after 20 s, the verification then ends in `timeout` and
 the program goes on). An action uses its own `verify_timeout`, not those of
 the properties it affects. The key only matters where a verification exists
 (`state`/`attribute` gets, actions whose `expectedEffects` use them); it has
-no effect elsewhere. The bound is 60 s because the MCP server handles one
-call at a time: a longer wait would hold every other call.
+no effect elsewhere.
+
+Waits add up: each verified write of a program can wait up to its
+`verify_timeout`, and the whole program runs inside one MCP tool call. The
+MCP server handles one call at a time, and MCP clients commonly give up on a
+call after 60 s while the server keeps running it; a client that then
+retries runs the program again, and its writes twice. Hence the 30 s bound:
+keep the sum of the waits of a program well under the client's timeout.
 
 The websocket client heartbeats (`ping` every 30 s, commands time out after
 10 s) and reconnects with an exponential backoff (1 s doubling up to 30 s).

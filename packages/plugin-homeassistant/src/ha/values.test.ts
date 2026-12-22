@@ -91,14 +91,14 @@ describe('scalePair', () => {
 })
 
 describe('verifyTimeoutMs', () => {
-  it('converts seconds within (0, 60] to milliseconds', () => {
+  it('converts seconds within (0, 30] to milliseconds', () => {
     expect(verifyTimeoutMs(20)).toBe(20000)
-    expect(verifyTimeoutMs(60)).toBe(60000)
+    expect(verifyTimeoutMs(30)).toBe(30000)
     expect(verifyTimeoutMs(0.5)).toBe(500)
   })
 
   it('rejects anything else', () => {
-    for (const value of [60.5, 0, '20', undefined]) {
+    for (const value of [30.5, 60, 0, '20', undefined]) {
       expect(verifyTimeoutMs(value)).toBeUndefined()
     }
   })

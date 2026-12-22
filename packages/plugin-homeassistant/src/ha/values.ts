@@ -26,9 +26,9 @@ export function scalePair(value: unknown): [number, number] | undefined {
 }
 
 /** Longest `verify_timeout` a binding may declare, in seconds. */
-export const MAX_VERIFY_TIMEOUT_S = 60
+export const MAX_VERIFY_TIMEOUT_S = 30
 
-// A binding's `verify_timeout` (seconds, 0 < n <= 60) in milliseconds, or
+// A binding's `verify_timeout` (seconds, 0 < n <= 30) in milliseconds, or
 // undefined when absent or unusable (flat configs are not load-validated).
 export function verifyTimeoutMs(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
