@@ -152,6 +152,66 @@ describe('HADriver', () => {
       })
     })
 
+    it('uses the property verify_timeout in seconds', () => {
+      const driver = makeDriver()
+      const config = {
+        properties: { power: { entity: 'switch.test', verify_timeout: 20 } },
+      }
+      expect(
+        driver.getVerificationStrategy!('d1', 'property', 'power', config),
+      ).toEqual({ type: 'event', timeout: 20000 })
+    })
+
+    it('uses the action verify_timeout in seconds', () => {
+      const driver = makeDriver()
+      const properties = {
+        power: { entity: 'switch.test', verify_timeout: 30 },
+      }
+      const withKey = {
+        properties,
+        actions: {
+          turnOn: { expectedEffects: { power: true }, verify_timeout: 15 },
+        },
+      }
+      const withoutKey = {
+        properties,
+        actions: { turnOn: { expectedEffects: { power: true } } },
+      }
+      expect(
+        driver.getVerificationStrategy!('d1', 'action', 'turnOn', withKey),
+      ).toEqual({ type: 'event', timeout: 15000 })
+      expect(
+        driver.getVerificationStrategy!('d1', 'action', 'turnOn', withoutKey),
+      ).toEqual({ type: 'event', timeout: EVENT_VERIFY_TIMEOUT_MS })
+    })
+
+    it('falls back to the default for an unusable verify_timeout', () => {
+      const driver = makeDriver()
+      for (const verify_timeout of ['x', 0, -1, 600, Infinity]) {
+        const config = {
+          properties: { power: { entity: 'switch.test', verify_timeout } },
+        }
+        expect(
+          driver.getVerificationStrategy!('d1', 'property', 'power', config),
+        ).toEqual({ type: 'event', timeout: EVENT_VERIFY_TIMEOUT_MS })
+      }
+    })
+
+    it('ignores verify_timeout on a non-subscribable property', () => {
+      const driver = makeDriver()
+      const config = {
+        properties: {
+          label: {
+            get: { kind: 'template', template: '{{ x }}' },
+            verify_timeout: 20,
+          },
+        },
+      }
+      expect(
+        driver.getVerificationStrategy!('d1', 'property', 'label', config),
+      ).toBeNull()
+    })
+
     it('returns null for an action without expected effects', () => {
       const driver = makeDriver()
       const config = { actions: { turnOn: {} } }

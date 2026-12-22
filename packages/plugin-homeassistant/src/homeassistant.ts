@@ -9,7 +9,12 @@ import {
   splitService,
 } from './ha/binding.js'
 import { isRecord, validateDeviceBindings } from './ha/validate.js'
-import { declaredType, mapGetValue, mapSetValue } from './ha/values.js'
+import {
+  declaredType,
+  mapGetValue,
+  mapSetValue,
+  verifyTimeoutMs,
+} from './ha/values.js'
 import { rejectTargetArgs, validateActionArgs } from './ha/args.js'
 import { HAWebSocketClient, toHaWsUrl } from './ha/ws.js'
 import type { HAIncomingMessage } from './ha/ws.js'
@@ -363,18 +368,31 @@ export class HADriver implements DeviceDriver {
     deviceConfig: Record<string, unknown>,
   ): VerificationStrategy | null {
     if (targetKind === 'property') {
+      const props = deviceConfig['properties'] as
+        Record<string, { verify_timeout?: unknown }> | undefined
       return this.isSubscribableProperty(deviceConfig, targetName)
-        ? eventVerificationStrategy()
+        ? eventVerificationStrategy(
+            verifyTimeoutMs(props?.[targetName]?.verify_timeout),
+          )
         : null
     }
     const actions = deviceConfig['actions'] as
-      Record<string, { expectedEffects?: Record<string, unknown> }> | undefined
-    const expected = actions?.[targetName]?.expectedEffects
+      | Record<
+          string,
+          {
+            expectedEffects?: Record<string, unknown>
+            verify_timeout?: unknown
+          }
+        >
+      | undefined
+    const action = actions?.[targetName]
+    const expected = action?.expectedEffects
     if (!expected) return null
     for (const property of Object.keys(expected)) {
       if (!this.isSubscribableProperty(deviceConfig, property)) return null
     }
-    return eventVerificationStrategy()
+    // The action's own key decides, not those of the properties it affects.
+    return eventVerificationStrategy(verifyTimeoutMs(action.verify_timeout))
   }
 
   subscribeProperty(
@@ -759,8 +777,10 @@ function extractDomain(entityId: string): string {
   return dot === -1 ? entityId : entityId.slice(0, dot)
 }
 
-function eventVerificationStrategy(): VerificationStrategy {
-  return { type: 'event', timeout: EVENT_VERIFY_TIMEOUT_MS }
+function eventVerificationStrategy(
+  timeoutMs = EVENT_VERIFY_TIMEOUT_MS,
+): VerificationStrategy {
+  return { type: 'event', timeout: timeoutMs }
 }
 
 // Rejects only this caller when its signal aborts; the shared promise keeps

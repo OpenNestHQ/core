@@ -9,6 +9,7 @@ export interface HARawPropertyConfig {
   map_set?: Record<string, unknown>
   range?: [number, number]
   scale?: [number, number]
+  verify_timeout?: number
 }
 
 export interface HARawActionConfig {
