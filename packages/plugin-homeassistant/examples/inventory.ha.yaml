@@ -168,7 +168,8 @@ devices:
             range: [1, 60]
 
   # TV: state get on a media player entity, a script read (websocket response
-  # variable) and a service action with fixed data.
+  # variable) and a service action with fixed data. The TV takes several
+  # seconds to start: `verify_timeout` waits up to 20 s for it to report on.
   - id: tv_living_room
     type: tv
     room: living_room
@@ -178,6 +179,7 @@ devices:
       power:
         type: boolean
         entity: media_player.living_room
+        verify_timeout: 20
         get:
           kind: state
         set:

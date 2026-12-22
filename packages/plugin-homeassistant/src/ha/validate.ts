@@ -1,5 +1,11 @@
 import { isRecord, PLACEHOLDER_RE, setConsumesValue } from './binding.js'
-import { coerceToType, declaredType, scalePair } from './values.js'
+import {
+  coerceToType,
+  declaredType,
+  MAX_VERIFY_TIMEOUT_S,
+  scalePair,
+  verifyTimeoutMs,
+} from './values.js'
 import type {
   HAActionStrategy,
   HAGetStrategy,
@@ -90,6 +96,7 @@ function validateProperty(
     validateSetStrategy(set, raw, fail)
   }
   validateValueMaps(raw, fail)
+  validateVerifyTimeout(raw, fail)
 }
 
 // Load-time validation of the declared value contract (`map`, `map_set`,
@@ -333,6 +340,21 @@ function validateAction(
       validateScriptId(raw['script'], 'action strategy "script"', fail)
       validateActionPlaceholders(raw, fail)
       break
+  }
+  validateVerifyTimeout(raw, fail)
+}
+
+// `verify_timeout` (seconds) bounds the event verification after a write; the
+// upper bound keeps one call from holding the MCP server (one call at a time).
+function validateVerifyTimeout(
+  raw: Record<string, unknown>,
+  fail: Failer,
+): void {
+  if (raw['verify_timeout'] === undefined) return
+  if (verifyTimeoutMs(raw['verify_timeout']) === undefined) {
+    fail(
+      `verify_timeout must be a number of seconds, greater than 0 and at most ${MAX_VERIFY_TIMEOUT_S} (got ${quote(raw['verify_timeout'])})`,
+    )
   }
 }
 
